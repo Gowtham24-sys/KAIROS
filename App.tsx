@@ -11,6 +11,7 @@ function VideoMaker({ plan }: { plan: any }) {
   const [status, setStatus] = useState("");
   const [url, setUrl] = useState("");
   const [music, setMusic] = useState<File | null>(null);
+  const [credit, setCredit] = useState("");
   const wide = plan.aspectRatio === "16:9";
   const W = wide ? 1280 : 720;
   const H = wide ? 720 : 1280;
@@ -19,6 +20,7 @@ function VideoMaker({ plan }: { plan: any }) {
     try {
       if (!plan.scenes?.length) throw new Error("No scenes. Grab images again, then build the edit plan.");
       setUrl("");
+      setCredit("");
       setStatus("Loading images...");
       const images = await Promise.all(plan.scenes.map((s: any) => new Promise<HTMLImageElement>((ok, fail) => {
         const img = new Image();
@@ -53,9 +55,24 @@ function VideoMaker({ plan }: { plan: any }) {
       });
       const out = ac.createMediaStreamDestination();
       let bgm: AudioBufferSourceNode | null = null;
-      if (music) {
+      let track: ArrayBuffer | null = music ? await music.arrayBuffer() : null;
+      if (!track) {
+        setStatus("Finding background music...");
+        try {
+          const { data } = await supabase.functions.invoke("media-flow", { body: { action: "music", style: plan.overview } });
+          const res = await fetch(data.url);
+          if (res.ok) {
+            track = await res.arrayBuffer();
+            setCredit(data.credit);
+          }
+        } catch {
+          track = null;
+        }
+      }
+      const buffer = track ? await ac.decodeAudioData(track).catch(() => null) : null;
+      if (buffer) {
         bgm = ac.createBufferSource();
-        bgm.buffer = await ac.decodeAudioData(await music.arrayBuffer());
+        bgm.buffer = buffer;
         bgm.loop = true;
         const gain = ac.createGain();
         gain.gain.value = plan.bgmVolume ?? 0.15;
@@ -123,6 +140,7 @@ function VideoMaker({ plan }: { plan: any }) {
         Make Video
       </button>
       <p style={{ color: "#d4d4d8" }}>{status}</p>
+      {credit && <p style={{ fontSize: 11, color: "#a1a1aa" }}>Music: {credit}</p>}
       <canvas ref={ref} width={W} height={H} style={{ width: "100%", maxWidth: wide ? 480 : 270, display: url ? "none" : "block" }} />
       {url && (
         <>
@@ -190,13 +208,13 @@ export default function App() {
   async function handleProceedToMedia() {
     if (!scriptData) return;
     setError(null);
-    setLoading("Grabbing media (Pixabay → Coverr → Wikimedia)...");
+    setLoading("Searching Openverse, Pixabay, Wikipedia and Wikimedia...");
     try {
-      const media = await runMediaGrabber({
-        projectId,
-        topic,
-        script: scriptData,
+      const { data, error: mediaError } = await supabase.functions.invoke("media-flow", {
+        body: { action: "media", script: scriptData },
       });
+      if (mediaError || !data?.media) throw new Error(data?.error ?? "Image search failed. Try again.");
+      const media = data.media as SceneMediaResult[];
       setMediaData(media);
     } catch (e: any) {
       setError(e.message);
@@ -441,6 +459,7 @@ export default function App() {
                             style={{ fontSize: 11, color: "#e4e4e7", background: "#18181b", border: "1px solid #2e2e34", padding: "4px 8px", borderRadius: 6, textDecoration: "none" }}
                           >
                             <img src={m.url} alt={(m as any).title ?? item.query} style={{ width: 140, borderRadius: 6, display: "block" }} />
+                            <span style={{ display: "block", width: 140 }}>{(m as any).source}: {(m as any).title}</span>
                           </a>
                         ))}
                       </div>
