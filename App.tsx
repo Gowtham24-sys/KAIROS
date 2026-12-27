@@ -405,12 +405,14 @@ export default function App() {
                   <span style={{ fontSize: 11, color: "#a1a1aa" }}>Source: {scriptData.researchSource}</span>
                 </div>
                 <div style={{ display: "grid", gap: 8, marginBottom: 14 }}>
+                  <div style={{ fontSize: 13, color: "#d4d4d8" }}><b>Video style:</b> {(scriptData as any).style}</div>
                   {(scriptData.scenes ?? []).map((s) => (
                     <div key={s.id} style={{ background: "#0a0a0c", border: "1px solid #222227", borderRadius: 8, padding: 10 }}>
                       <div style={{ fontSize: 11, color: "#a1a1aa", marginBottom: 4 }}>
                         {s.start}s – {s.end}s · {s.topic}
                       </div>
-                      <div style={{ fontSize: 13 }}>{s.dialogue}</div>
+                      <div style={{ fontSize: 13 }}><b>Dialogue:</b> {s.dialogue}</div>
+                      <div style={{ fontSize: 12, color: "#a1a1aa", marginTop: 4 }}><b>Picture:</b> {(s as any).visualHint}</div>
                     </div>
                   ))}
                 </div>
@@ -438,7 +440,7 @@ export default function App() {
                             rel="noreferrer"
                             style={{ fontSize: 11, color: "#e4e4e7", background: "#18181b", border: "1px solid #2e2e34", padding: "4px 8px", borderRadius: 6, textDecoration: "none" }}
                           >
-                            {m.source} ({m.type})
+                            <img src={m.url} alt={(m as any).title ?? item.query} style={{ width: 140, borderRadius: 6, display: "block" }} />
                           </a>
                         ))}
                       </div>
@@ -459,9 +461,14 @@ export default function App() {
                     Open in Full Edit Video →
                   </button>
                 </div>
-                <pre style={{ background: "#0a0a0c", border: "1px solid #222227", borderRadius: 8, padding: 12, fontSize: 12, overflowX: "auto", color: "#d4d4d8", maxHeight: 240 }}>
-                  {JSON.stringify(editPlan, null, 2)}
-                </pre>
+                <div style={{ fontSize: 13, color: "#d4d4d8", marginBottom: 12 }}>
+                  <p>{editPlan.overview}</p>
+                  {(editPlan.scenes ?? []).map((s: any, i: number) => (
+                    <p key={s.id}>
+                      <b>Scene {i + 1} ({Math.round(s.duration / (s.speed || 1))} seconds):</b> {s.explanation || s.caption}
+                    </p>
+                  ))}
+                </div>
                 <VideoMaker plan={editPlan} />
 
                 <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
@@ -505,9 +512,14 @@ export default function App() {
             {editPlan && (
               <>
               <VideoMaker plan={editPlan} />
-              <pre style={{ background: "#0a0a0c", border: "1px solid #222227", borderRadius: 8, padding: 12, fontSize: 12, overflowX: "auto", color: "#d4d4d8", maxHeight: 320 }}>
-                {JSON.stringify(editPlan, null, 2)}
-              </pre>
+              <div style={{ fontSize: 13, color: "#d4d4d8", marginBottom: 12 }}>
+                  <p>{editPlan.overview}</p>
+                  {(editPlan.scenes ?? []).map((s: any, i: number) => (
+                    <p key={s.id}>
+                      <b>Scene {i + 1} ({Math.round(s.duration / (s.speed || 1))} seconds):</b> {s.explanation || s.caption}
+                    </p>
+                  ))}
+                </div>
               </>
             )}
           </div>
