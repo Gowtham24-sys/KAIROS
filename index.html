@@ -1,110 +1,338 @@
-<div id="amigo-status" style="display:none;padding:10px;border-radius:8px;margin-bottom:10px;border:1px solid #334155;"></div>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AmiGo — AI Video Studio</title>
+  <style>
+    :root {
+      --bg: #050507;
+      --card: #0e0f14;
+      --border: #1f222e;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --primary: #e5e7eb;
+      --primary-text: #09090b;
+      --err-bg: #2a0f14;
+      --err-border: #ef4444;
+      --err-text: #fecaca;
+    }
 
-<section id="ai1-card">
-  <div style="display:flex;justify-content:space-between;align-items:center;">
-    <h3>AI 1 Script:</h3>
-    <span id="script-source">Source: —</span>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px 16px 48px;
+      line-height: 1.5;
+    }
+
+    .app {
+      max-width: 520px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      margin-bottom: 4px;
+    }
+
+    h1 { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; }
+    .subtitle { font-size: 13px; color: var(--muted); margin-top: 2px; }
+    .subtitle code { color: #d1d5db; font-family: ui-monospace, monospace; }
+
+    .badge {
+      font-size: 11px;
+      color: #d1d5db;
+      border: 1px solid var(--border);
+      background: var(--card);
+      padding: 5px 10px;
+      border-radius: 10px;
+      text-align: center;
+      line-height: 1.25;
+    }
+
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .tab {
+      background: var(--card);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 9px 16px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .tab.active {
+      background: var(--primary);
+      color: var(--primary-text);
+      border-color: var(--primary);
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .card h2 { font-size: 16px; font-weight: 600; }
+
+    #amigo-status {
+      display: none;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      font-size: 13px;
+      color: var(--text);
+    }
+
+    #amigo-status.error {
+      background: var(--err-bg);
+      border-color: var(--err-border);
+      color: var(--err-text);
+    }
+
+    input, select {
+      width: 100%;
+      background: #08090d;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 13px;
+      font-size: 14px;
+      outline: none;
+    }
+
+    input:focus, select:focus { border-color: #4b5563; }
+
+    .row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .btn {
+      background: var(--primary);
+      color: var(--primary-text);
+      border: none;
+      border-radius: 10px;
+      padding: 12px 18px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      width: fit-content;
+    }
+
+    .btn.full { width: 100%; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .source-tag { font-size: 12px; color: var(--muted); }
+
+    #ai1-script-output {
+      white-space: pre-wrap;
+      font-family: inherit;
+      font-size: 14px;
+      color: #e5e7eb;
+      min-height: 24px;
+    }
+
+    #amigo-error-log {
+      display: none;
+      white-space: pre-wrap;
+      word-break: break-word;
+      background: var(--err-bg);
+      color: var(--err-text);
+      border: 1px solid var(--err-border);
+      padding: 12px;
+      border-radius: 10px;
+      font-size: 12px;
+      font-family: ui-monospace, monospace;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div>
+        <h1>AmiGo</h1>
+        <p class="subtitle">AI Video Studio · Connected to <code>fall_back_flow</code></p>
+      </div>
+      <div class="badge">Project<br/>active</div>
+    </header>
+
+    <div class="tabs">
+      <button class="tab active" type="button">1. Create Video</button>
+      <button class="tab" type="button">2. Edit Video</button>
+      <button class="tab" type="button">3. Develop Video</button>
+    </div>
+
+    <div id="amigo-status"></div>
+
+    <section class="card">
+      <h2>Step 1: Describe Your Video</h2>
+      <input id="topic-input" type="text" placeholder="e.g. 2027 ai revolution" value="2027 ai revolution" />
+      <div class="row">
+        <select id="language-select">
+          <option value="English">English</option>
+          <option value="Telugu">Telugu</option>
+          <option value="Kannada">Kannada</option>
+          <option value="Hindi">Hindi</option>
+        </select>
+        <select id="aspect-select">
+          <option value="9:16 (Shorts)">9:16 (Shorts)</option>
+          <option value="16:9 (YouTube)">16:9 (YouTube)</option>
+        </select>
+      </div>
+      <button id="generate-script-btn" class="btn" type="button">Generate Script</button>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>AI 1 Script:</h2>
+        <span id="script-source" class="source-tag">Source: —</span>
+      </div>
+      <pre id="ai1-script-output"></pre>
+      <pre id="amigo-error-log"></pre>
+      <button id="proceed-images-btn" class="btn full" type="button">
+        Proceed → Grab Images &amp; Videos (AI 2)
+      </button>
+    </section>
   </div>
-  <pre id="ai1-script-output" style="white-space:pre-wrap;min-height:64px;"></pre>
-  <pre id="amigo-error-log" style="display:none;white-space:pre-wrap;background:#2a0f14;color:#fecaca;border:1px solid #ef4444;padding:10px;border-radius:8px;font-size:12px;"></pre>
-</section>
 
-<script>
-const AMIGO_CONFIG = {
-  endpoint: "https://<YOUR_PROJECT_REF>.supabase.co/functions/v1/fall_back_flow",
-  anonKey: "<YOUR_SUPABASE_ANON_KEY>",
-};
+  <script>
+    const AMIGO_CONFIG = {
+      endpoint: "https://<YOUR_PROJECT_REF>.supabase.co/functions/v1/fall_back_flow",
+      anonKey: "<YOUR_SUPABASE_ANON_KEY>",
+    };
 
-function showStatus(msg, isError = false) {
-  const el = document.getElementById("amigo-status");
-  el.style.display = "block";
-  el.style.background = isError ? "#3b1118" : "#111827";
-  el.style.color = isError ? "#fca5a5" : "#e5e7eb";
-  el.textContent = msg;
-}
-
-function renderErrors(lines) {
-  const box = document.getElementById("amigo-error-log");
-  if (!lines || lines.length === 0) {
-    box.style.display = "none";
-    box.textContent = "";
-    return;
-  }
-  box.style.display = "block";
-  box.textContent = lines.join("\n");
-}
-
-async function handleGenerateScript() {
-  const topic = document.getElementById("topic-input").value.trim();
-  const language = document.getElementById("language-select").value;
-  const aspect = document.getElementById("aspect-select").value;
-  const btn = document.getElementById("generate-script-btn");
-
-  const errors = [];
-  btn.disabled = true;
-  renderErrors([]);
-  showStatus("Calling fall_back_flow for script...");
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30000);
-
-  try {
-    const res = await fetch(AMIGO_CONFIG.endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        apikey: AMIGO_CONFIG.anonKey,
-        Authorization: `Bearer ${AMIGO_CONFIG.anonKey}`,
-      },
-      signal: controller.signal,
-      body: JSON.stringify({ action: "script", topic, language, aspect }),
-    });
-
-    const rawText = await res.text();
-    let data = {};
-    try {
-      data = JSON.parse(rawText);
-    } catch {
-      errors.push(`[client/json] Non-JSON HTTP ${res.status}: ${rawText.slice(0, 500)}`);
+    function showStatus(msg, isError = false) {
+      const el = document.getElementById("amigo-status");
+      el.style.display = "block";
+      el.className = isError ? "error" : "";
+      el.textContent = msg;
     }
 
-    if (!res.ok) {
-      errors.push(`[http/${res.status}] ${data?.error || rawText.slice(0, 400) || "Request failed"}`);
+    function renderErrors(lines) {
+      const box = document.getElementById("amigo-error-log");
+      if (!lines || lines.length === 0) {
+        box.style.display = "none";
+        box.textContent = "";
+        return;
+      }
+      box.style.display = "block";
+      box.textContent = lines.join("\n");
     }
 
-    if (Array.isArray(data?.debug_errors)) {
-      errors.push(...data.debug_errors);
+    async function handleGenerateScript() {
+      const topic = document.getElementById("topic-input").value.trim();
+      const language = document.getElementById("language-select").value;
+      const aspect = document.getElementById("aspect-select").value;
+      const btn = document.getElementById("generate-script-btn");
+      const out = document.getElementById("ai1-script-output");
+      const src = document.getElementById("script-source");
+
+      const errors = [];
+      btn.disabled = true;
+      renderErrors([]);
+      out.textContent = "";
+      src.textContent = "Source: loading…";
+      showStatus("Writing script (Wikipedia → Web Search)...");
+
+      if (AMIGO_CONFIG.endpoint.includes("<YOUR_PROJECT_REF>") || AMIGO_CONFIG.anonKey.includes("<YOUR_SUPABASE_ANON_KEY>")) {
+        errors.push("[config] Replace <YOUR_PROJECT_REF> and <YOUR_SUPABASE_ANON_KEY> inside AMIGO_CONFIG.");
+        renderErrors(errors);
+        src.textContent = "Source: config error";
+        showStatus("Missing Supabase config in index.html", true);
+        btn.disabled = false;
+        return;
+      }
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 30000);
+
+      try {
+        const res = await fetch(AMIGO_CONFIG.endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            apikey: AMIGO_CONFIG.anonKey,
+            Authorization: `Bearer ${AMIGO_CONFIG.anonKey}`,
+          },
+          signal: controller.signal,
+          body: JSON.stringify({ action: "script", topic, language, aspect }),
+        });
+
+        const rawText = await res.text();
+        let data = {};
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          errors.push(`[client/json] Non-JSON HTTP ${res.status}: ${rawText.slice(0, 500)}`);
+        }
+
+        if (!res.ok) {
+          errors.push(`[http/${res.status}] ${data?.error || rawText.slice(0, 400) || "Request failed"}`);
+        }
+
+        if (Array.isArray(data?.debug_errors)) {
+          errors.push(...data.debug_errors);
+        }
+
+        const scriptText = data?.script ?? data?.data?.script ?? data?.text ?? "";
+        out.textContent = scriptText;
+        src.textContent = `Source: ${data?.source || data?.providers_used?.script || (res.ok ? "unknown" : "error")}`;
+
+        if (errors.length > 0) {
+          renderErrors(errors);
+          showStatus(
+            scriptText
+              ? `Script loaded with ${errors.length} warning/error(s) — see log below`
+              : `Failed (HTTP ${res.status}) — see log below`,
+            !scriptText
+          );
+        } else {
+          showStatus("Script generated successfully.");
+        }
+      } catch (err) {
+        const reason =
+          err?.name === "AbortError"
+            ? "Request timed out after 30s"
+            : err?.message || String(err);
+        errors.push(`[network/fetch] ${reason}`);
+        renderErrors(errors);
+        src.textContent = "Source: network error";
+        showStatus(`Error: ${reason}`, true);
+      } finally {
+        clearTimeout(timeoutId);
+        btn.disabled = false;
+      }
     }
 
-    const scriptText =
-      data?.script ?? data?.data?.script ?? data?.text ?? "";
-
-    document.getElementById("ai1-script-output").textContent = scriptText;
-    document.getElementById("script-source").textContent =
-      `Source: ${data?.source || data?.providers_used?.script || "error"}`;
-
-    if (errors.length > 0) {
-      renderErrors(errors);
-      showStatus(
-        scriptText
-          ? `Script loaded with ${errors.length} warning/error(s) (see log below)`
-          : `Failed (HTTP ${res.status}) — details shown below`,
-        !scriptText,
-      );
-    } else {
-      showStatus("Script generated successfully.");
-    }
-  } catch (err) {
-    const reason =
-      err?.name === "AbortError"
-        ? "Request timed out after 30s"
-        : err?.message || String(err);
-    errors.push(`[network/fetch] ${reason} (check CORS, JWT, or Worker URL)`);
-    renderErrors(errors);
-    showStatus(`Error: ${reason}`, true);
-  } finally {
-    clearTimeout(timeoutId);
-    btn.disabled = false;
-  }
-}
-</script>
+    document.getElementById("generate-script-btn").addEventListener("click", handleGenerateScript);
+  </script>
+</body>
+</html>
