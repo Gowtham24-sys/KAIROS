@@ -6,6 +6,85 @@ import { runVideoEditorPlan, applyQuickEditCommand } from "./editor";
 
 type Mode = "create" | "edit" | "develop";
 
+function VideoMaker({ plan }: { plan: any }) {
+  const ref = React.useRef<HTMLCanvasElement>(null);
+  const [status, setStatus] = useState("");
+  const [url, setUrl] = useState("");
+  const wide = plan.aspectRatio === "16:9";
+  const W = wide ? 1280 : 720;
+  const H = wide ? 720 : 1280;
+
+  async function make() {
+    try {
+      if (!plan.scenes?.length) throw new Error("No scenes. Grab images again, then build the edit plan.");
+      setUrl("");
+      setStatus("Loading images...");
+      const images = await Promise.all(plan.scenes.map((s: any) => new Promise<HTMLImageElement>((ok, fail) => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => ok(img);
+        img.onerror = () => fail(new Error("An image could not load"));
+        img.src = s.file;
+      })));
+      const canvas = ref.current!;
+      const ctx = canvas.getContext("2d")!;
+      const recorder = new MediaRecorder(canvas.captureStream(30), { mimeType: "video/webm" });
+      const chunks: Blob[] = [];
+      recorder.ondataavailable = (e) => chunks.push(e.data);
+      recorder.onstop = () => {
+        setUrl(URL.createObjectURL(new Blob(chunks, { type: "video/webm" })));
+        setStatus("Video ready.");
+      };
+      recorder.start();
+      setStatus("Recording... keep this tab open.");
+      for (let i = 0; i < plan.scenes.length; i++) {
+        const s = plan.scenes[i];
+        const img = images[i];
+        const ms = (s.duration / (s.speed || 1)) * 1000;
+        const lines: string[] = [""];
+        ctx.font = "bold 40px sans-serif";
+        for (const word of String(s.caption || "").split(" ")) {
+          const next = (lines[lines.length - 1] + " " + word).trim();
+          if (ctx.measureText(next).width > W - 80) lines.push(word);
+          else lines[lines.length - 1] = next;
+        }
+        const start = performance.now();
+        while (performance.now() - start < ms) {
+          const zoom = 1 + 0.08 * ((performance.now() - start) / ms);
+          const scale = Math.max(W / img.width, H / img.height) * zoom;
+          ctx.drawImage(img, (W - img.width * scale) / 2, (H - img.height * scale) / 2, img.width * scale, img.height * scale);
+          ctx.fillStyle = "rgba(0,0,0,0.6)";
+          ctx.fillRect(0, H - lines.length * 52 - 80, W, lines.length * 52 + 40);
+          ctx.fillStyle = "#fff";
+          ctx.font = "bold 40px sans-serif";
+          ctx.textAlign = "center";
+          lines.forEach((l, n) => ctx.fillText(l, W / 2, H - (lines.length - n) * 52 - 20));
+          await new Promise(requestAnimationFrame);
+        }
+      }
+      recorder.stop();
+    } catch (e: any) {
+      setStatus(e.message);
+    }
+  }
+
+  return (
+    <div style={{ margin: "16px 0" }}>
+      <button onClick={make} style={{ padding: "12px 20px", borderRadius: 8, fontWeight: 700, cursor: "pointer" }}>
+        Make Video
+      </button>
+      <p style={{ color: "#d4d4d8" }}>{status}</p>
+      <canvas ref={ref} width={W} height={H} style={{ width: "100%", maxWidth: wide ? 480 : 270, display: url ? "none" : "block" }} />
+      {url && (
+        <>
+          <video src={url} controls style={{ width: "100%", maxWidth: wide ? 480 : 270 }} />
+          <p><a href={url} download="amigo-video.webm" style={{ color: "#60a5fa" }}>Download video</a></p>
+        </>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
   const [mode, setMode] = useState<Mode>("create");
   const [loading, setLoading] = useState<string | null>(null);
@@ -319,6 +398,7 @@ export default function App() {
                 <pre style={{ background: "#0a0a0c", border: "1px solid #222227", borderRadius: 8, padding: 12, fontSize: 12, overflowX: "auto", color: "#d4d4d8", maxHeight: 240 }}>
                   {JSON.stringify(editPlan, null, 2)}
                 </pre>
+                <VideoMaker plan={editPlan} />
 
                 <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
                   <input
@@ -358,9 +438,12 @@ export default function App() {
             </div>
 
             {editPlan && (
+              <>
+              <VideoMaker plan={editPlan} />
               <pre style={{ background: "#0a0a0c", border: "1px solid #222227", borderRadius: 8, padding: 12, fontSize: 12, overflowX: "auto", color: "#d4d4d8", maxHeight: 320 }}>
                 {JSON.stringify(editPlan, null, 2)}
               </pre>
+              </>
             )}
           </div>
         )}
