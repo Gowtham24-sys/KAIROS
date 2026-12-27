@@ -6,6 +6,85 @@ import { runVideoEditorPlan, applyQuickEditCommand } from "./editor";
 
 type Mode = "create" | "edit" | "develop";
 
+async function makeMusic(mood: string): Promise<AudioBuffer> {
+  const length = 16;
+  const oc = new OfflineAudioContext(2, 44100 * length, 44100);
+  const sad = /dark|sad|horror|scary|eerie|tense|mysterious/i.test(mood);
+  const chords = sad
+    ? [[220, 261.6, 329.6], [174.6, 220, 261.6], [146.8, 174.6, 220], [164.8, 207.7, 246.9]]
+    : [[261.6, 329.6, 392], [196, 246.9, 293.7], [220, 261.6, 329.6], [174.6, 220, 261.6]];
+  const note = (freq: number, start: number, dur: number, vol: number, type: OscillatorType) => {
+    const o = oc.createOscillator();
+    const g = oc.createGain();
+    o.type = type;
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0, start);
+    g.gain.linearRampToValueAtTime(vol, start + Math.min(0.4, dur / 3));
+    g.gain.linearRampToValueAtTime(0, start + dur);
+    o.connect(g).connect(oc.destination);
+    o.start(start);
+    o.stop(start + dur);
+  };
+  chords.forEach((c, i) => {
+    c.forEach((f) => note(f, i * 4, 4, 0.12, "sine"));
+    note(c[0] / 2, i * 4, 4, 0.18, "triangle");
+    for (let k = 0; k < 8; k++) note(c[k % 3] * 2, i * 4 + k * 0.5, 0.45, 0.07, "triangle");
+  });
+  return oc.startRendering();
+}
+
+function SceneImage({ item, scene, style, onChange }: { item: any; scene: any; style: string; onChange: (matches: any[]) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const matches: any[] = item.matches ?? [];
+  const current = matches[0];
+
+  function nextPhoto() {
+    setMessage("");
+    onChange([...matches.slice(1), matches[0]]);
+  }
+
+  async function generate() {
+    if (!window.confirm(`Generate an AI image for scene ${item.sceneId}?`)) return;
+    setBusy(true);
+    setMessage("Generating...");
+    try {
+      const res = await fetch("https://amigo-scene-image.gowthamsince2009.workers.dev", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: `${scene?.visualHint ?? item.query}. ${style}. Photorealistic, no text.` }),
+      });
+      const data = await res.json();
+      if (!data.image) throw new Error(data.error ?? "Image generation failed");
+      onChange([{ source: "AI", type: "image", url: data.image, thumb: data.image, title: "AI-generated picture" }, ...matches]);
+      setMessage("");
+    } catch (e: any) {
+      setMessage(e.message);
+    }
+    setBusy(false);
+  }
+
+  const button: React.CSSProperties = { padding: "8px 12px", borderRadius: 6, cursor: "pointer", fontWeight: 700 };
+
+  return (
+    <div>
+      {current ? (
+        <img src={current.url} alt="Picture did not load. Try another." style={{ width: 200, borderRadius: 6, display: "block" }} />
+      ) : (
+        <p>No photo found.</p>
+      )}
+      <div style={{ fontSize: 11, color: "#a1a1aa", margin: "4px 0", maxWidth: 260 }}>{current && `${current.source}: ${current.title}`}</div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button style={button} onClick={nextPhoto} disabled={busy || matches.length < 2}>Try another photo</button>
+        {!scene?.person && (
+          <button style={button} onClick={generate} disabled={busy}>Generate AI image</button>
+        )}
+      </div>
+      <p style={{ color: "#f87171", fontSize: 12 }}>{message}</p>
+    </div>
+  );
+}
+
 function VideoMaker({ plan }: { plan: any }) {
   const ref = React.useRef<HTMLCanvasElement>(null);
   const [status, setStatus] = useState("");
@@ -55,21 +134,12 @@ function VideoMaker({ plan }: { plan: any }) {
       });
       const out = ac.createMediaStreamDestination();
       let bgm: AudioBufferSourceNode | null = null;
-      let track: ArrayBuffer | null = music ? await music.arrayBuffer() : null;
-      if (!track) {
-        setStatus("Finding background music...");
-        try {
-          const { data } = await supabase.functions.invoke("media-flow", { body: { action: "music", style: plan.overview } });
-          const res = await fetch(data.url);
-          if (res.ok) {
-            track = await res.arrayBuffer();
-            setCredit(data.credit);
-          }
-        } catch {
-          track = null;
-        }
+      let buffer: AudioBuffer | null = music ? await ac.decodeAudioData(await music.arrayBuffer()).catch(() => null) : null;
+      if (!buffer) {
+        setStatus("Making background music...");
+        buffer = await makeMusic(String(plan.overview ?? ""));
+        setCredit("made in your browser");
       }
-      const buffer = track ? await ac.decodeAudioData(track).catch(() => null) : null;
       if (buffer) {
         bgm = ac.createBufferSource();
         bgm.buffer = buffer;
@@ -449,20 +519,15 @@ export default function App() {
                       <div style={{ fontSize: 12, color: "#a1a1aa", marginBottom: 6 }}>
                         Scene {item.sceneId} · Query: {item.query}
                       </div>
-                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                        {(item.matches ?? []).map((m, idx) => (
-                          <a
-                            key={idx}
-                            href={m.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            style={{ fontSize: 11, color: "#e4e4e7", background: "#18181b", border: "1px solid #2e2e34", padding: "4px 8px", borderRadius: 6, textDecoration: "none" }}
-                          >
-                            <img src={m.url} alt={(m as any).title ?? item.query} style={{ width: 140, borderRadius: 6, display: "block" }} />
-                            <span style={{ display: "block", width: 140 }}>{(m as any).source}: {(m as any).title}</span>
-                          </a>
-                        ))}
-                      </div>
+                      <SceneImage
+                        item={item}
+                        scene={scriptData?.scenes?.find((x) => x.id === item.sceneId)}
+                        style={(scriptData as any)?.style ?? ""}
+                        onChange={(matches) => {
+                          setMediaData((list: any) => list.map((x: any) => (x.sceneId === item.sceneId ? { ...x, matches } : x)));
+                          setEditPlan(null);
+                        }}
+                      />
                     </div>
                   ))}
                 </div>
