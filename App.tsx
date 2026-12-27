@@ -10,6 +10,7 @@ function VideoMaker({ plan }: { plan: any }) {
   const ref = React.useRef<HTMLCanvasElement>(null);
   const [status, setStatus] = useState("");
   const [url, setUrl] = useState("");
+  const [music, setMusic] = useState<File | null>(null);
   const wide = plan.aspectRatio === "16:9";
   const W = wide ? 1280 : 720;
   const H = wide ? 720 : 1280;
@@ -26,21 +27,66 @@ function VideoMaker({ plan }: { plan: any }) {
         img.onerror = () => fail(new Error("An image could not load"));
         img.src = s.file;
       })));
+      setStatus("Making voice...");
+      const ac = new AudioContext();
+      await ac.resume();
+      const decode = (b64: string) => ac.decodeAudioData(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer);
+      let failed = 0;
+      const voices: (AudioBuffer | null)[] = [];
+      for (const s of plan.scenes) {
+        try {
+          const { data } = await supabase.functions.invoke("fall-back-flow", { body: { action: "voice", text: s.caption, speaker: "anushka" } });
+          voices.push(await decode(data.voice.audio_base64));
+        } catch {
+          voices.push(null);
+          failed++;
+        }
+      }
+      const planned: number[] = plan.scenes.map((s: any) => s.duration / (s.speed || 1));
+      const target = planned.reduce((x, y) => x + y, 0);
+      const spoken = voices.reduce((x, v) => x + (v?.duration ?? 0), 0);
+      const rate = Math.min(1.25, Math.max(1, spoken / target));
+      const lengths = planned.map((d, i) => {
+        const v = voices[i];
+        if (!v || failed) return Math.max(d, v ? v.duration / rate : 0);
+        return spoken / rate <= target ? (target * v.duration) / spoken : v.duration / rate;
+      });
+      const out = ac.createMediaStreamDestination();
+      let bgm: AudioBufferSourceNode | null = null;
+      if (music) {
+        bgm = ac.createBufferSource();
+        bgm.buffer = await ac.decodeAudioData(await music.arrayBuffer());
+        bgm.loop = true;
+        const gain = ac.createGain();
+        gain.gain.value = plan.bgmVolume ?? 0.15;
+        bgm.connect(gain).connect(out);
+      }
       const canvas = ref.current!;
       const ctx = canvas.getContext("2d")!;
-      const recorder = new MediaRecorder(canvas.captureStream(30), { mimeType: "video/webm" });
+      const stream = new MediaStream([...canvas.captureStream(30).getVideoTracks(), ...out.stream.getAudioTracks()]);
+      const recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
       const chunks: Blob[] = [];
       recorder.ondataavailable = (e) => chunks.push(e.data);
       recorder.onstop = () => {
         setUrl(URL.createObjectURL(new Blob(chunks, { type: "video/webm" })));
-        setStatus("Video ready.");
+        setStatus(failed ? `Video ready, but voice failed for ${failed} scene(s).` : "Video ready.");
+        ac.close();
       };
       recorder.start();
+      bgm?.start();
       setStatus("Recording... keep this tab open.");
       for (let i = 0; i < plan.scenes.length; i++) {
         const s = plan.scenes[i];
         const img = images[i];
-        const ms = (s.duration / (s.speed || 1)) * 1000;
+        const ms = lengths[i] * 1000;
+        const voice = voices[i];
+        if (voice) {
+          const src = ac.createBufferSource();
+          src.buffer = voice;
+          src.playbackRate.value = rate;
+          src.connect(out);
+          src.start();
+        }
         const lines: string[] = [""];
         ctx.font = "bold 40px sans-serif";
         for (const word of String(s.caption || "").split(" ")) {
@@ -70,6 +116,9 @@ function VideoMaker({ plan }: { plan: any }) {
 
   return (
     <div style={{ margin: "16px 0" }}>
+      <p style={{ color: "#d4d4d8" }}>
+        Music (optional): <input type="file" accept="audio/*" onChange={(e) => setMusic(e.target.files?.[0] ?? null)} />
+      </p>
       <button onClick={make} style={{ padding: "12px 20px", borderRadius: 8, fontWeight: 700, cursor: "pointer" }}>
         Make Video
       </button>
@@ -94,6 +143,7 @@ export default function App() {
   const [topic, setTopic] = useState("");
   const [language, setLanguage] = useState("English");
   const [aspectRatio, setAspectRatio] = useState<"9:16" | "16:9">("9:16");
+  const [duration, setDuration] = useState(30);
 
   const [scriptData, setScriptData] = useState<ScriptResult | null>(null);
   const [mediaData, setMediaData] = useState<SceneMediaResult[] | null>(null);
@@ -120,12 +170,15 @@ export default function App() {
     setEditPlan(null);
     try {
       const id = await ensureProject("create", topic.trim());
-      const script = await runScriptWriter({
+      const res = await callFallBackFlow({
+        action: "script",
         projectId: id,
         topic: topic.trim(),
         language,
         aspectRatio,
+        duration,
       });
+      const script = res.script as ScriptResult;
       setScriptData(script);
     } catch (e: any) {
       setError(e.message);
@@ -328,6 +381,17 @@ export default function App() {
                   <option value="9:16">9:16 (Shorts)</option>
                   <option value="16:9">16:9 (YouTube)</option>
                 </select>
+                <label style={{ color: "#d4d4d8" }}>
+                  Seconds{" "}
+                  <input
+                    type="number"
+                    min={10}
+                    max={180}
+                    style={{ ...inputStyle, width: 90 }}
+                    value={duration}
+                    onChange={(e) => setDuration(Number(e.target.value))}
+                  />
+                </label>
                 <button style={primaryBtn} onClick={handleGenerateScript} disabled={!!loading}>
                   Generate Script
                 </button>
@@ -411,6 +475,7 @@ export default function App() {
                     Apply
                   </button>
                 </div>
+                {error && <p style={{ color: "#f87171" }}>{error}</p>}
               </div>
             )}
           </div>
