@@ -66,6 +66,9 @@ function SceneImage({ item, scene, style, onChange }: { item: any; scene: any; s
     setBusy(false);
   }
 
+  const person = String(scene?.person ?? "").trim();
+  const realName = /^(none|n\/a|null|no one|nobody)?$/i.test(person) || !/^[A-Z][^ ]*( [A-Z][^ ]*)+$/.test(person) ? "" : person;
+
   async function generate() {
     setOpen(false);
     setBusy(true);
@@ -74,7 +77,11 @@ function SceneImage({ item, scene, style, onChange }: { item: any; scene: any; s
       const res = await fetch("https://amigo-scene-image.gowthamsince2009.workers.dev", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: `${scene?.visualHint ?? item.query}. ${style}. Photorealistic, no text.` }),
+        body: JSON.stringify({
+          prompt: realName
+            ? `${realName.split(" ").reduce((t, w) => t.split(w).join(""), String(scene?.visualHint ?? item.query))}. Show only the place and objects, no people, no faces. Photorealistic, no text.`
+            : `${scene?.visualHint ?? item.query}. ${style}. Photorealistic, no text.`,
+        }),
       });
       const data = await res.json();
       if (!data.image) throw new Error(data.error ?? "Image generation failed");
@@ -102,8 +109,8 @@ function SceneImage({ item, scene, style, onChange }: { item: any; scene: any; s
           <div onClick={(e) => e.stopPropagation()} style={{ background: "#18181b", color: "#e4e4e7", border: "1px solid #3f3f46", borderRadius: 10, padding: 20, display: "grid", gap: 10, width: 300 }}>
             <b>Scene {item.sceneId}: new image</b>
             <div style={{ fontSize: 12, color: "#a1a1aa" }}>{scene?.visualHint}</div>
-            <button style={button} onClick={generate} disabled={!!scene?.person}>Generate with AI</button>
-            {scene?.person && <div style={{ fontSize: 11 }}>Only real photos for real people.</div>}
+            <button style={button} onClick={generate}>Generate with AI</button>
+            {realName && <div style={{ fontSize: 11 }}>AI will not draw {realName}. It makes the background or objects only.</div>}
             <button style={button} onClick={searchPhoto}>Search another photo</button>
             <button style={button} onClick={() => setOpen(false)}>Cancel</button>
           </div>
@@ -125,6 +132,8 @@ function VideoMaker({ plan }: { plan: any }) {
   const H = wide ? 720 : 1280;
 
   async function make() {
+    const ac = new AudioContext();
+    ac.resume().catch(() => {});
     try {
       if (!plan.scenes?.length) throw new Error("No scenes. Grab images again, then build the edit plan.");
       setUrl("");
@@ -138,8 +147,6 @@ function VideoMaker({ plan }: { plan: any }) {
         img.src = s.file;
       })));
       setStatus("Making voice...");
-      const ac = new AudioContext();
-      await ac.resume();
       const decode = (b64: string) => ac.decodeAudioData(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer);
       let failed = 0;
       let done = 0;
@@ -196,6 +203,8 @@ function VideoMaker({ plan }: { plan: any }) {
       };
       recorder.start();
       bgm?.start();
+      await Promise.race([ac.resume(), new Promise((ok) => setTimeout(ok, 2000))]);
+      if (ac.state !== "running") throw new Error("Your browser blocked sound. Allow autoplay for this site, then press Make Video again.");
       setStatus("Recording... keep this tab open.");
       for (let i = 0; i < plan.scenes.length; i++) {
         const s = plan.scenes[i];
