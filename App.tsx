@@ -39,13 +39,35 @@ function SceneImage({ item, scene, style, onChange }: { item: any; scene: any; s
   const matches: any[] = item.matches ?? [];
   const current = matches[0];
 
-  function nextPhoto() {
-    setMessage("");
-    onChange([...matches.slice(1), matches[0]]);
+  const [open, setOpen] = useState(false);
+
+  async function searchPhoto() {
+    setOpen(false);
+    setBusy(true);
+    setMessage("Searching for another photo...");
+    try {
+      const unused = matches.slice(1).find((m) => !m.seen);
+      if (unused) {
+        onChange([unused, ...matches.filter((m) => m !== unused && m !== current), { ...current, seen: true }]);
+      } else {
+        const extra = ["", " close up", " background", " illustration"][Math.floor(Math.random() * 4)];
+        const { data, error } = await supabase.functions.invoke("media-flow", {
+          body: { action: "media", script: { title: scene.topic, scenes: [{ ...scene, visualHint: scene.visualHint + extra }] } },
+        });
+        const known = new Set(matches.map((m) => m.url));
+        const fresh = (data?.media?.[0]?.matches ?? []).filter((m: any) => !known.has(m.url));
+        if (error || !fresh.length) throw new Error("No other photo found. Try AI generating.");
+        onChange([...fresh, ...matches.map((m) => ({ ...m, seen: true }))]);
+      }
+      setMessage("");
+    } catch (e: any) {
+      setMessage(e.message);
+    }
+    setBusy(false);
   }
 
   async function generate() {
-    if (!window.confirm(`Generate an AI image for scene ${item.sceneId}?`)) return;
+    setOpen(false);
     setBusy(true);
     setMessage("Generating...");
     try {
@@ -74,12 +96,19 @@ function SceneImage({ item, scene, style, onChange }: { item: any; scene: any; s
         <p>No photo found.</p>
       )}
       <div style={{ fontSize: 11, color: "#a1a1aa", margin: "4px 0", maxWidth: 260 }}>{current && `${current.source}: ${current.title}`}</div>
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-        <button style={button} onClick={nextPhoto} disabled={busy || matches.length < 2}>Try another photo</button>
-        {!scene?.person && (
-          <button style={button} onClick={generate} disabled={busy}>Generate AI image</button>
-        )}
-      </div>
+      <button style={button} onClick={() => setOpen(true)} disabled={busy}>Try another image</button>
+      {open && (
+        <div onClick={() => setOpen(false)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.7)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 50 }}>
+          <div onClick={(e) => e.stopPropagation()} style={{ background: "#18181b", color: "#e4e4e7", border: "1px solid #3f3f46", borderRadius: 10, padding: 20, display: "grid", gap: 10, width: 300 }}>
+            <b>Scene {item.sceneId}: new image</b>
+            <div style={{ fontSize: 12, color: "#a1a1aa" }}>{scene?.visualHint}</div>
+            <button style={button} onClick={generate} disabled={!!scene?.person}>Generate with AI</button>
+            {scene?.person && <div style={{ fontSize: 11 }}>Only real photos for real people.</div>}
+            <button style={button} onClick={searchPhoto}>Search another photo</button>
+            <button style={button} onClick={() => setOpen(false)}>Cancel</button>
+          </div>
+        </div>
+      )}
       <p style={{ color: "#f87171", fontSize: 12 }}>{message}</p>
     </div>
   );
@@ -113,16 +142,22 @@ function VideoMaker({ plan }: { plan: any }) {
       await ac.resume();
       const decode = (b64: string) => ac.decodeAudioData(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer);
       let failed = 0;
-      const voices: (AudioBuffer | null)[] = [];
-      for (const s of plan.scenes) {
-        try {
-          const { data } = await supabase.functions.invoke("fall-back-flow", { body: { action: "voice", text: s.caption, speaker: "anushka" } });
-          voices.push(await decode(data.voice.audio_base64));
-        } catch {
-          voices.push(null);
-          failed++;
-        }
-      }
+      let done = 0;
+      const limit = <T,>(p: Promise<T>) =>
+        Promise.race([p, new Promise<never>((_, no) => setTimeout(() => no(new Error("timeout")), 25000))]);
+      const voices: (AudioBuffer | null)[] = await Promise.all(
+        plan.scenes.map(async (s: any) => {
+          try {
+            const { data } = await limit(supabase.functions.invoke("fall-back-flow", { body: { action: "voice", text: s.caption, speaker: "anushka" } }));
+            return await limit(decode(data.voice.audio_base64));
+          } catch {
+            failed++;
+            return null;
+          } finally {
+            setStatus(`Making voice... ${++done} of ${plan.scenes.length}`);
+          }
+        })
+      );
       const planned: number[] = plan.scenes.map((s: any) => s.duration / (s.speed || 1));
       const target = planned.reduce((x, y) => x + y, 0);
       const spoken = voices.reduce((x, v) => x + (v?.duration ?? 0), 0);
@@ -663,4 +698,3 @@ export default function App() {
     </div>
   );
 }
-
