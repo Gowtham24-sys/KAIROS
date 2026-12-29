@@ -132,6 +132,68 @@ function SceneImage({ item, scene, style, onChange }: { item: any; scene: any; s
   );
 }
 
+function Timeline({ plan, onChange }: { plan: any; onChange: (plan: any) => void }) {
+  const [selected, setSelected] = useState(0);
+  const [history, setHistory] = useState<any[]>([]);
+  const scenes: any[] = plan.scenes ?? [];
+  const index = Math.min(selected, scenes.length - 1);
+  const scene = scenes[index];
+  if (!scene) return null;
+  const length = (s: any) => s.duration / (s.speed || 1);
+
+  const save = (next: any[]) => {
+    setHistory([...history.slice(-19), plan]);
+    onChange({ ...plan, manual: true, scenes: next });
+  };
+  const change = (values: any) => save(scenes.map((s, i) => (i === index ? { ...s, ...values } : s)));
+  const move = (step: number) => {
+    const next = [...scenes];
+    [next[index], next[index + step]] = [next[index + step], next[index]];
+    save(next);
+    setSelected(index + step);
+  };
+  const split = () => {
+    const half = scene.duration / 2;
+    const second = { ...scene, id: `${scene.id}-${Date.now()}`, duration: half, noVoice: true };
+    save([...scenes.slice(0, index), { ...scene, duration: half }, second, ...scenes.slice(index + 1)]);
+  };
+  const undo = () => {
+    onChange(history[history.length - 1]);
+    setHistory(history.slice(0, -1));
+  };
+
+  const button: React.CSSProperties = { padding: "10px 12px", borderRadius: 6, fontWeight: 700, cursor: "pointer" };
+  const total = scenes.reduce((sum, s) => sum + length(s), 0);
+
+  return (
+    <div style={{ margin: "16px 0", color: "#e4e4e7" }}>
+      <b>Timeline: {total.toFixed(1)} seconds</b>
+      <div style={{ display: "flex", gap: 4, overflowX: "auto", padding: "8px 0" }}>
+        {scenes.map((s, i) => (
+          <div key={s.id} onClick={() => setSelected(i)} style={{ flex: "0 0 auto", width: Math.max(56, length(s) * 14), border: i === index ? "3px solid #60a5fa" : "3px solid #3f3f46", borderRadius: 6, cursor: "pointer" }}>
+            <img src={s.file} alt="" style={{ width: "100%", height: 64, objectFit: "cover", display: "block" }} />
+            <div style={{ fontSize: 11, textAlign: "center" }}>{i + 1} · {length(s).toFixed(1)}s</div>
+          </div>
+        ))}
+      </div>
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+        <button style={button} onClick={() => move(-1)} disabled={index === 0}>◀ Move</button>
+        <button style={button} onClick={() => move(1)} disabled={index === scenes.length - 1}>Move ▶</button>
+        <button style={button} onClick={() => change({ duration: Math.max(0.5, scene.duration - 0.5) })}>Shorter</button>
+        <button style={button} onClick={() => change({ duration: scene.duration + 0.5 })}>Longer</button>
+        <button style={button} onClick={split} disabled={scene.duration < 1}>Split</button>
+        <button style={button} onClick={() => save(scenes.filter((_, i) => i !== index))} disabled={scenes.length === 1}>Delete</button>
+        <select style={button} value={scene.speed || 1} onChange={(e) => change({ speed: Number(e.target.value) })}>
+          {[0.5, 0.75, 1, 1.25, 1.5, 2].map((v) => (
+            <option key={v} value={v}>Speed {v}x</option>
+          ))}
+        </select>
+        <button style={button} onClick={undo} disabled={!history.length}>Undo</button>
+      </div>
+    </div>
+  );
+}
+
 function VideoMaker({ plan }: { plan: any }) {
   const ref = React.useRef<HTMLCanvasElement>(null);
   const [status, setStatus] = useState("");
@@ -164,9 +226,9 @@ function VideoMaker({ plan }: { plan: any }) {
       const limit = <T,>(p: Promise<T>) =>
         Promise.race([p, new Promise<never>((_, no) => setTimeout(() => no(new Error("timeout")), 25000))]);
       const voices: (AudioBuffer | null)[] = [];
-      for (let n = 0; n < plan.scenes.length; n += 4) {
+      for (let n = 0; n < plan.scenes.length; n += 3) {
         voices.push(...(await Promise.all(
-        plan.scenes.slice(n, n + 4).map(async (s: any) => {
+        plan.scenes.slice(n, n + 3).map(async (s: any) => {
           try {
             const { data } = await limit(supabase.functions.invoke("fall-back-flow", { body: { action: "voice", text: s.caption, speaker: "anushka" } }));
             return await limit(decode(data.voice.audio_base64));
@@ -185,6 +247,7 @@ function VideoMaker({ plan }: { plan: any }) {
       const rate = Math.min(1.25, Math.max(1, spoken / target));
       const lengths = planned.map((d, i) => {
         const v = voices[i];
+        if (plan.manual) return d;
         if (!v || failed) return Math.max(d, v ? v.duration / rate : 0);
         return spoken / rate <= target ? (target * v.duration) / spoken : v.duration / rate;
       });
@@ -225,12 +288,17 @@ function VideoMaker({ plan }: { plan: any }) {
         const img = images[i];
         const ms = lengths[i] * 1000;
         const voice = voices[i];
-        if (voice) {
+        if (voice && !plan.scenes[i].noVoice) {
           const src = ac.createBufferSource();
           src.buffer = voice;
           src.playbackRate.value = rate;
           src.connect(out);
           src.start();
+          if (plan.manual) {
+            let span = lengths[i];
+            for (let k = i + 1; plan.scenes[k]?.noVoice; k++) span += lengths[k];
+            src.stop(ac.currentTime + span);
+          }
         }
         const lines: string[] = [""];
         ctx.font = "bold 40px sans-serif";
@@ -345,7 +413,7 @@ export default function App() {
       const list: any[] = mediaPart.current?.script === scriptData ? [...mediaPart.current.list] : [];
       while (list.length < all.length) {
         setLoading(`Finding pictures... ${list.length} of ${all.length} scenes`);
-        const data = await call("media-flow", { action: "media", script: { ...(scriptData as any), scenes: all.slice(list.length, list.length + 4) } });
+        const data = await call("media-flow", { action: "media", script: { ...(scriptData as any), scenes: all.slice(list.length, list.length + 3) } });
         list.push(...data.media);
         mediaPart.current = { script: scriptData, list: [...list] };
         setMediaData([...list] as SceneMediaResult[]);
@@ -365,9 +433,9 @@ export default function App() {
     try {
       const all: any[] = (scriptData as any).scenes;
       let plan: any = null;
-      for (let n = 0; n < all.length; n += 8) {
+      for (let n = 0; n < all.length; n += 3) {
         setLoading(`Building edit plan... ${n} of ${all.length} scenes`);
-        const part = all.slice(n, n + 8);
+        const part = all.slice(n, n + 3);
         const ids = new Set(part.map((s) => s.id));
         const data = await call("studio-flow", {
           action: "edit_plan",
@@ -626,7 +694,8 @@ export default function App() {
                     </p>
                   ))}
                 </div>
-                <VideoMaker plan={editPlan} />
+                <Timeline plan={editPlan} onChange={setEditPlan} />
+<VideoMaker plan={editPlan} />
 
                 <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
                   <input
@@ -668,7 +737,8 @@ export default function App() {
 
             {editPlan && (
               <>
-              <VideoMaker plan={editPlan} />
+              <Timeline plan={editPlan} onChange={setEditPlan} />
+<VideoMaker plan={editPlan} />
               <div style={{ fontSize: 13, color: "#d4d4d8", marginBottom: 12 }}>
                   <p>{editPlan.overview}</p>
                   {(editPlan.scenes ?? []).map((s: any, i: number) => (
