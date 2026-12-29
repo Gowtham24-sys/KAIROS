@@ -2,7 +2,6 @@ import React, { useState } from "react";
 import { supabase, callFallBackFlow } from "./supabase";
 import { runScriptWriter, ScriptResult } from "./script";
 import { runMediaGrabber, SceneMediaResult } from "./media";
-import { applyQuickEditCommand } from "./editor";
 
 type Mode = "create" | "edit" | "develop";
 
@@ -185,7 +184,7 @@ function Timeline({ plan, onChange }: { plan: any; onChange: (plan: any) => void
   );
   const row: React.CSSProperties = { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 10 };
 
-  const button: React.CSSProperties = { padding: "10px 12px", borderRadius: 6, fontWeight: 700, cursor: "pointer" };
+  const button: React.CSSProperties = { padding: "10px 12px", borderRadius: 8, background: "#23264a", color: "#e0e7ff", border: "1px solid #4f46e5", fontWeight: 700, cursor: "pointer" };
   const total = scenes.reduce((sum, s) => sum + length(s), 0);
 
   return (
@@ -457,6 +456,7 @@ function VideoMaker({ plan }: { plan: any }) {
 export default function App() {
   const [mode, setMode] = useState<Mode>("create");
   const [loading, setLoading] = useState<string | null>(null);
+  const [stage, setStage] = useState("");
   const scriptPart = React.useRef<{ key: string; script: any } | null>(null);
   const mediaPart = React.useRef<{ script: any; list: any[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -473,6 +473,7 @@ export default function App() {
   const [researchData, setResearchData] = useState<any>(null);
 
   const [editCommand, setEditCommand] = useState("");
+  const chatHistory = React.useRef<any[]>([]);
 
   async function ensureProject(targetMode: Mode, currentTopic: string) {
     const id = crypto.randomUUID();
@@ -487,6 +488,7 @@ export default function App() {
   async function handleGenerateScript() {
     if (!topic.trim()) return;
     setError(null);
+    setStage("script");
     setLoading("Writing script (Wikipedia → Web Search)...");
     setMediaData(null);
     setEditPlan(null);
@@ -513,6 +515,7 @@ export default function App() {
   async function handleProceedToMedia() {
     if (!scriptData) return;
     setError(null);
+    setStage("media");
     setLoading("Searching Openverse, Pixabay, Wikipedia and Wikimedia...");
     try {
       const all: any[] = (scriptData as any).scenes;
@@ -535,6 +538,7 @@ export default function App() {
   async function handleProceedToEditPlan() {
     if (!scriptData || !mediaData) return;
     setError(null);
+    setStage("plan");
     setLoading("Building FFmpeg edit plan...");
     try {
       const all: any[] = (scriptData as any).scenes;
@@ -551,6 +555,16 @@ export default function App() {
         });
         plan = plan ? { ...plan, scenes: [...plan.scenes, ...data.editPlan.scenes] } : data.editPlan;
       }
+      if (topic.trim()) {
+        setLoading("Applying your editing style...");
+        try {
+          const styled = await call("edit-chat", { plan, command: `This is my original video request. Apply only the editing instructions in it (transitions, movement, captions, filter, sound, speed, stickers, aspect ratio). Ignore what the video is about. Request: ${topic.trim()}` }, 1);
+          plan = styled.plan;
+          if (styled.plan.aspectRatio) setAspectRatio(styled.plan.aspectRatio);
+        } catch {
+          // no editing instructions in the request
+        }
+      }
       setEditPlan(plan);
     } catch (e: any) {
       setError(e.message);
@@ -562,14 +576,20 @@ export default function App() {
   async function handleApplyEditCommand() {
     if (!editPlan || !editCommand.trim()) return;
     setError(null);
+    setStage("chat");
     setLoading("Applying edit command...");
     try {
-      const updated = await applyQuickEditCommand({
-        projectId,
-        command: editCommand.trim(),
-        currentEditPlan: editPlan,
-      });
-      setEditPlan(updated);
+      if (/^undo$/i.test(editCommand.trim())) {
+        const previous = chatHistory.current.pop();
+        if (!previous) throw new Error("Nothing to undo.");
+        setEditPlan(previous);
+      } else {
+        const data = await call("edit-chat", { plan: editPlan, command: editCommand.trim() }, 1);
+        chatHistory.current.push(editPlan);
+        setEditPlan(data.plan);
+        if (data.plan.aspectRatio !== (editPlan as any).aspectRatio) setAspectRatio(data.plan.aspectRatio);
+        if (data.cannot) setError(`Done, but I could not do this: ${data.cannot}`);
+      }
       setEditCommand("");
     } catch (e: any) {
       setError(e.message);
@@ -581,6 +601,7 @@ export default function App() {
   async function handleDevelopResearch() {
     if (!topic.trim()) return;
     setError(null);
+    setStage("develop");
     setLoading("Researching topic & gathering reference media...");
     try {
       const id = await ensureProject("develop", topic.trim());
@@ -598,9 +619,10 @@ export default function App() {
   }
 
   const cardStyle: React.CSSProperties = {
-    background: "#121215",
-    border: "1px solid #26262b",
-    borderRadius: 12,
+    background: "linear-gradient(160deg, #15162b, #101119)",
+    border: "1px solid #2e3159",
+    boxShadow: "0 8px 24px rgba(0,0,0,0.35)",
+    borderRadius: 16,
     padding: 20,
     marginBottom: 16,
   };
@@ -616,8 +638,8 @@ export default function App() {
   };
 
   const primaryBtn: React.CSSProperties = {
-    background: "#e4e4e7",
-    color: "#09090b",
+    background: "linear-gradient(90deg, #6366f1, #a855f7, #ec4899)",
+    color: "#fff",
     border: "none",
     borderRadius: 8,
     padding: "10px 16px",
@@ -626,21 +648,32 @@ export default function App() {
   };
 
   const secondaryBtn: React.CSSProperties = {
-    background: "#1f1f23",
-    color: "#e4e4e7",
-    border: "1px solid #323238",
+    background: "#0e3a47",
+    color: "#a5f3fc",
+    border: "1px solid #22d3ee",
     borderRadius: 8,
     padding: "10px 16px",
     fontWeight: 500,
     cursor: "pointer",
   };
 
+  const note = (at: string) =>
+    stage !== at ? null : loading ? (
+      <div style={{ margin: "12px 0", padding: "12px 14px", borderRadius: 10, background: "#1e1b4b", border: "1px solid #6366f1", color: "#c7d2fe", fontSize: 13, display: "flex", gap: 10, alignItems: "center" }}>
+        <span style={{ width: 14, height: 14, borderRadius: "50%", border: "2px solid #6366f1", borderTopColor: "#22d3ee", animation: "spin 0.8s linear infinite", flex: "0 0 auto" }} />
+        {loading}
+      </div>
+    ) : error ? (
+      <div style={{ margin: "12px 0", padding: "12px 14px", borderRadius: 10, background: "#2a0f16", border: "1px solid #f43f5e", color: "#fecdd3", fontSize: 13 }}>{error}</div>
+    ) : null;
+
   return (
-    <div style={{ minHeight: "100vh", background: "#09090b", color: "#f4f4f5", fontFamily: "system-ui, sans-serif", padding: 20 }}>
+    <div style={{ minHeight: "100vh", background: "radial-gradient(circle at top, #1b1740, #0a0a12 60%)", color: "#f4f4f5", fontFamily: "system-ui, sans-serif", padding: 20 }}>
       <div style={{ maxWidth: 820, margin: "0 auto" }}>
         <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
           <div>
-            <h1 style={{ margin: 0, fontSize: 22, letterSpacing: "-0.02em" }}>AmiGo</h1>
+            <style>{"@keyframes spin { to { transform: rotate(360deg) } } h2 { color: #a5b4fc } button:disabled { opacity: 0.5 }"}</style>
+            <h1 style={{ margin: 0, fontSize: 28, background: "linear-gradient(90deg, #22d3ee, #a855f7, #ec4899)", WebkitBackgroundClip: "text", color: "transparent" }}>AmiGo</h1>
             <p style={{ margin: "4px 0 0", fontSize: 13, color: "#a1a1aa" }}>
               AI Video Studio · Connected to <code style={{ color: "#d4d4d8" }}>studio-flow</code>
             </p>
@@ -660,9 +693,9 @@ export default function App() {
               style={{
                 padding: "9px 16px",
                 borderRadius: 999,
-                border: mode === m ? "1px solid #e4e4e7" : "1px solid #26262b",
-                background: mode === m ? "#e4e4e7" : "#121215",
-                color: mode === m ? "#09090b" : "#a1a1aa",
+                border: mode === m ? "1px solid #a855f7" : "1px solid #2e3159",
+                background: mode === m ? "linear-gradient(90deg, #6366f1, #a855f7)" : "#15162b",
+                color: mode === m ? "#fff" : "#a5b4fc",
                 fontWeight: 600,
                 fontSize: 13,
                 cursor: "pointer",
@@ -675,24 +708,13 @@ export default function App() {
           ))}
         </div>
 
-        {loading && (
-          <div style={{ ...cardStyle, borderColor: "#3f3f46", color: "#d4d4d8", fontSize: 13 }}>
-            {loading}
-          </div>
-        )}
-        {error && (
-          <div style={{ ...cardStyle, borderColor: "#7f1d1d", background: "#1a0f0f", color: "#fca5a5", fontSize: 13 }}>
-            {error}
-          </div>
-        )}
-
         {mode === "create" && (
           <div>
             <div style={cardStyle}>
               <h2 style={{ margin: "0 0 12px", fontSize: 15 }}>Step 1: Describe Your Video</h2>
               <input
                 style={{ ...inputStyle, marginBottom: 12 }}
-                placeholder="e.g., 2027 AI Revolution"
+                placeholder="Topic and editing style, e.g. AI in 2027, fade transitions, big yellow captions"
                 value={topic}
                 onChange={(e) => setTopic(e.target.value)}
               />
@@ -731,6 +753,7 @@ export default function App() {
                   Generate Script
                 </button>
               </div>
+{note("script")}
             </div>
 
             {scriptData && (
@@ -754,6 +777,7 @@ export default function App() {
                 <button style={primaryBtn} onClick={handleProceedToMedia} disabled={!!loading}>
                   Proceed → Grab Images & Videos (AI 2)
                 </button>
+{note("media")}
               </div>
             )}
 
@@ -781,6 +805,7 @@ export default function App() {
                 <button style={primaryBtn} onClick={handleProceedToEditPlan} disabled={!!loading}>
                   Proceed → Build Final Edit Plan (AI 3)
                 </button>
+{note("plan")}
               </div>
             )}
 
@@ -814,8 +839,8 @@ export default function App() {
                     Apply
                   </button>
                 </div>
-                {error && <p style={{ color: "#f87171" }}>{error}</p>}
-              </div>
+{note("chat")}
+                              </div>
             )}
           </div>
         )}
@@ -840,6 +865,7 @@ export default function App() {
                 Update Plan
               </button>
             </div>
+{note("chat")}
 
             {editPlan && (
               <>
@@ -873,6 +899,7 @@ export default function App() {
                   Research
                 </button>
               </div>
+{note("develop")}
             </div>
 
             {researchData && (
