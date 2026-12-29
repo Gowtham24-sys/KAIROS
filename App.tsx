@@ -162,6 +162,29 @@ function Timeline({ plan, onChange }: { plan: any; onChange: (plan: any) => void
     setHistory(history.slice(0, -1));
   };
 
+  const look = (values: any) => {
+    setHistory([...history.slice(-19), plan]);
+    onChange({ ...plan, ...values });
+  };
+  const lookScene = (values: any) => look({ scenes: scenes.map((s, i) => (i === index ? { ...s, ...values } : s)) });
+  const own = (file?: File) => file && lookScene({ file: URL.createObjectURL(file), isVideo: file.type.startsWith("video/") });
+  const pick = (label: string, value: any, options: any[], set: (v: string) => void) => (
+    <label style={{ fontSize: 12 }}>
+      {label}{" "}
+      <select style={{ padding: 8, borderRadius: 6 }} value={value} onChange={(e) => set(e.target.value)}>
+        {options.map((o) => (
+          <option key={o} value={o}>{o}</option>
+        ))}
+      </select>
+    </label>
+  );
+  const slider = (label: string, key: string, fallback: number, max: number) => (
+    <label style={{ fontSize: 12 }}>
+      {label} <input type="range" min={0} max={max} step={0.05} value={plan[key] ?? fallback} onChange={(e) => look({ [key]: Number(e.target.value) })} />
+    </label>
+  );
+  const row: React.CSSProperties = { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 10 };
+
   const button: React.CSSProperties = { padding: "10px 12px", borderRadius: 6, fontWeight: 700, cursor: "pointer" };
   const total = scenes.reduce((sum, s) => sum + length(s), 0);
 
@@ -171,7 +194,11 @@ function Timeline({ plan, onChange }: { plan: any; onChange: (plan: any) => void
       <div style={{ display: "flex", gap: 4, overflowX: "auto", padding: "8px 0" }}>
         {scenes.map((s, i) => (
           <div key={s.id} onClick={() => setSelected(i)} style={{ flex: "0 0 auto", width: Math.max(56, length(s) * 14), border: i === index ? "3px solid #60a5fa" : "3px solid #3f3f46", borderRadius: 6, cursor: "pointer" }}>
-            <img src={s.file} alt="" style={{ width: "100%", height: 64, objectFit: "cover", display: "block" }} />
+            {s.isVideo ? (
+              <video src={s.file} muted style={{ width: "100%", height: 64, objectFit: "cover", display: "block" }} />
+            ) : (
+              <img src={s.file} alt="" style={{ width: "100%", height: 64, objectFit: "cover", display: "block" }} />
+            )}
             <div style={{ fontSize: 11, textAlign: "center" }}>{i + 1} · {length(s).toFixed(1)}s</div>
           </div>
         ))}
@@ -189,6 +216,31 @@ function Timeline({ plan, onChange }: { plan: any; onChange: (plan: any) => void
           ))}
         </select>
         <button style={button} onClick={undo} disabled={!history.length}>Undo</button>
+      </div>
+      <div style={row}>
+        <b>This scene:</b>
+        {pick("Transition", scene.transition ?? "cut", ["cut", "fade", "slide", "zoom"], (v) => lookScene({ transition: v }))}
+        {pick("Movement", scene.motion ?? "zoom in", ["zoom in", "zoom out", "move left", "move right", "still"], (v) => lookScene({ motion: v }))}
+        {pick("Sticker", scene.sticker ?? "none", ["none", "🔥", "😍", "😂", "🚀", "⭐", "❤️", "👉", "✅"], (v) => lookScene({ sticker: v }))}
+        <label style={{ fontSize: 12 }}>My photo or video <input type="file" accept="image/*,video/*" onChange={(e) => own(e.target.files?.[0])} /></label>
+      </div>
+      <div style={row}>
+        <b>Captions:</b>
+        {pick("Show", plan.captions ?? "on", ["on", "off"], (v) => look({ captions: v }))}
+        {pick("Size", plan.captionSize ?? "medium", ["small", "medium", "large"], (v) => look({ captionSize: v }))}
+        {pick("Color", plan.captionColor ?? "white", ["white", "yellow", "cyan", "lime", "pink"], (v) => look({ captionColor: v }))}
+        {pick("Place", plan.captionPlace ?? "bottom", ["top", "middle", "bottom"], (v) => look({ captionPlace: v }))}
+      </div>
+      <div style={row}>
+        <b>Filter:</b>
+        {pick("Style", plan.filter ?? "normal", ["normal", "black and white", "warm", "cool", "vivid"], (v) => look({ filter: v }))}
+        {slider("Brightness", "brightness", 1, 1.6)}
+      </div>
+      <div style={row}>
+        <b>Sound:</b>
+        {slider("Voice", "voiceVolume", 1, 2)}
+        {slider("Music", "bgmVolume", 0.15, 1)}
+        {pick("Fade in/out", plan.fade ?? "on", ["on", "off"], (v) => look({ fade: v }))}
       </div>
     </div>
   );
@@ -212,12 +264,18 @@ function VideoMaker({ plan }: { plan: any }) {
       setUrl("");
       setCredit("");
       setStatus("Loading images...");
-      const images = await Promise.all(plan.scenes.map((s: any) => new Promise<HTMLImageElement>((ok, fail) => {
-        const img = new Image();
-        img.crossOrigin = "anonymous";
-        img.onload = () => ok(img);
-        img.onerror = () => fail(new Error("An image could not load"));
-        img.src = s.file;
+      const images: any[] = await Promise.all(plan.scenes.map((s: any) => new Promise<any>((ok, fail) => {
+        const el: any = document.createElement(s.isVideo ? "video" : "img");
+        el.crossOrigin = "anonymous";
+        el.onerror = () => fail(new Error("A picture or clip could not load"));
+        if (s.isVideo) {
+          el.muted = true;
+          el.loop = true;
+          el.playsInline = true;
+          el.preload = "auto";
+          el.onloadeddata = () => ok(el);
+        } else el.onload = () => ok(el);
+        el.src = s.file;
       })));
       setStatus("Making voice...");
       const decode = (b64: string) => ac.decodeAudioData(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer);
@@ -252,6 +310,10 @@ function VideoMaker({ plan }: { plan: any }) {
         return spoken / rate <= target ? (target * v.duration) / spoken : v.duration / rate;
       });
       const out = ac.createMediaStreamDestination();
+      const voiceGain = ac.createGain();
+      voiceGain.gain.value = plan.voiceVolume ?? 1;
+      voiceGain.connect(out);
+      const musicGain = ac.createGain();
       let bgm: AudioBufferSourceNode | null = null;
       let buffer: AudioBuffer | null = music ? await ac.decodeAudioData(await music.arrayBuffer()).catch(() => null) : null;
       if (!buffer) {
@@ -263,9 +325,7 @@ function VideoMaker({ plan }: { plan: any }) {
         bgm = ac.createBufferSource();
         bgm.buffer = buffer;
         bgm.loop = true;
-        const gain = ac.createGain();
-        gain.gain.value = plan.bgmVolume ?? 0.15;
-        bgm.connect(gain).connect(out);
+        bgm.connect(musicGain).connect(out);
       }
       const canvas = ref.current!;
       const ctx = canvas.getContext("2d")!;
@@ -279,7 +339,19 @@ function VideoMaker({ plan }: { plan: any }) {
         ac.close();
       };
       recorder.start();
+      const volume = plan.bgmVolume ?? 0.15;
+      const total = lengths.reduce((x, y) => x + y, 0);
+      const t0 = ac.currentTime;
+      if (plan.fade !== "off" && total > 3) {
+        musicGain.gain.setValueAtTime(0, t0);
+        musicGain.gain.linearRampToValueAtTime(volume, t0 + 1.5);
+        musicGain.gain.setValueAtTime(volume, t0 + total - 1.5);
+        musicGain.gain.linearRampToValueAtTime(0, t0 + total);
+      } else musicGain.gain.value = volume;
       bgm?.start();
+      const last = document.createElement("canvas");
+      last.width = W;
+      last.height = H;
       await Promise.race([ac.resume(), new Promise((ok) => setTimeout(ok, 2000))]);
       if (ac.state !== "running") throw new Error("Your browser blocked sound. Allow autoplay for this site, then press Make Video again.");
       setStatus("Recording... keep this tab open.");
@@ -292,7 +364,7 @@ function VideoMaker({ plan }: { plan: any }) {
           const src = ac.createBufferSource();
           src.buffer = voice;
           src.playbackRate.value = rate;
-          src.connect(out);
+          src.connect(voiceGain);
           src.start();
           if (plan.manual) {
             let span = lengths[i];
@@ -300,26 +372,60 @@ function VideoMaker({ plan }: { plan: any }) {
             src.stop(ac.currentTime + span);
           }
         }
+        if (s.isVideo) {
+          img.currentTime = 0;
+          img.playbackRate = s.speed || 1;
+          await img.play();
+        }
+        const size = ({ small: 30, medium: 40, large: 56 } as any)[plan.captionSize ?? "medium"];
+        const lineHeight = size * 1.3;
+        const font = `bold ${size}px sans-serif`;
         const lines: string[] = [""];
-        ctx.font = "bold 40px sans-serif";
+        ctx.font = font;
         for (const word of String(s.caption || "").split(" ")) {
           const next = (lines[lines.length - 1] + " " + word).trim();
           if (ctx.measureText(next).width > W - 80) lines.push(word);
           else lines[lines.length - 1] = next;
         }
+        const tone = ({ "black and white": "grayscale(1)", warm: "sepia(0.35) saturate(1.3)", cool: "hue-rotate(15deg) saturate(0.85)", vivid: "saturate(1.7) contrast(1.1)" } as any)[plan.filter] ?? "";
         const start = performance.now();
         while (performance.now() - start < ms) {
-          const zoom = 1 + 0.08 * ((performance.now() - start) / ms);
-          const scale = Math.max(W / img.width, H / img.height) * zoom;
-          ctx.drawImage(img, (W - img.width * scale) / 2, (H - img.height * scale) / 2, img.width * scale, img.height * scale);
-          ctx.fillStyle = "rgba(0,0,0,0.6)";
-          ctx.fillRect(0, H - lines.length * 52 - 80, W, lines.length * 52 + 40);
-          ctx.fillStyle = "#fff";
-          ctx.font = "bold 40px sans-serif";
+          const passed = performance.now() - start;
+          const p = passed / ms;
+          const t = i > 0 && s.transition && s.transition !== "cut" ? Math.min(1, passed / 500) : 1;
+          const motion = s.motion ?? "zoom in";
+          let zoom = motion === "zoom in" ? 1 + 0.12 * p : motion === "zoom out" ? 1.12 - 0.12 * p : motion === "still" ? 1 : 1.15;
+          if (s.transition === "zoom") zoom *= 1.4 - 0.4 * t;
+          const pan = motion === "move left" ? 0.5 - p : motion === "move right" ? p - 0.5 : 0;
+          const iw = img.videoWidth || img.width;
+          const ih = img.videoHeight || img.height;
+          const scale = Math.max(W / iw, H / ih) * zoom;
+          if (t < 1) ctx.drawImage(last, 0, 0);
+          ctx.save();
+          if (s.transition === "fade" || s.transition === "zoom") ctx.globalAlpha = t;
+          if (s.transition === "slide") ctx.translate(W * (1 - t), 0);
+          ctx.filter = `${tone} brightness(${plan.brightness ?? 1})`;
+          ctx.drawImage(img, (W - iw * scale) / 2 + pan * (iw * scale - W), (H - ih * scale) / 2, iw * scale, ih * scale);
+          ctx.restore();
           ctx.textAlign = "center";
-          lines.forEach((l, n) => ctx.fillText(l, W / 2, H - (lines.length - n) * 52 - 20));
+          if (s.sticker && s.sticker !== "none") {
+            ctx.font = "140px sans-serif";
+            ctx.fillStyle = "#fff";
+            ctx.fillText(s.sticker, W * 0.78, H * 0.22);
+          }
+          if (plan.captions !== "off") {
+            const block = lines.length * lineHeight;
+            const top = plan.captionPlace === "top" ? 60 : plan.captionPlace === "middle" ? (H - block) / 2 : H - block - 80;
+            ctx.fillStyle = "rgba(0,0,0,0.6)";
+            ctx.fillRect(0, top - 16, W, block + 32);
+            ctx.font = font;
+            ctx.fillStyle = plan.captionColor ?? "white";
+            lines.forEach((l, n) => ctx.fillText(l, W / 2, top + n * lineHeight + size));
+          }
           await new Promise(requestAnimationFrame);
         }
+        if (s.isVideo) img.pause();
+        last.getContext("2d")!.drawImage(canvas, 0, 0);
       }
       recorder.stop();
     } catch (e: any) {
