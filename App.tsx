@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { supabase, callFallBackFlow } from "./supabase";
 import { runScriptWriter, ScriptResult } from "./script";
 import { runMediaGrabber, SceneMediaResult } from "./media";
-import { runVideoEditorPlan, applyQuickEditCommand } from "./editor";
+import { applyQuickEditCommand } from "./editor";
 
 type Mode = "create" | "edit" | "develop";
 
@@ -31,6 +31,17 @@ async function makeMusic(mood: string): Promise<AudioBuffer> {
     for (let k = 0; k < 8; k++) note(c[k % 3] * 2, i * 4 + k * 0.5, 0.45, 0.07, "triangle");
   });
   return oc.startRendering();
+}
+
+async function call(name: string, body: any, tries = 3): Promise<any> {
+  let message = "";
+  for (let i = 0; i < tries; i++) {
+    const { data, error } = await supabase.functions.invoke(name, { body });
+    if (!error && data && !data.error) return data;
+    message = data?.error ?? (await (error as any)?.context?.json?.().catch(() => null))?.error ?? error?.message ?? "Request failed";
+    if (i < tries - 1) await new Promise((ok) => setTimeout(ok, 8000 * (i + 1)));
+  }
+  throw new Error(message);
 }
 
 function SceneImage({ item, scene, style, onChange }: { item: any; scene: any; style: string; onChange: (matches: any[]) => void }) {
@@ -152,8 +163,10 @@ function VideoMaker({ plan }: { plan: any }) {
       let done = 0;
       const limit = <T,>(p: Promise<T>) =>
         Promise.race([p, new Promise<never>((_, no) => setTimeout(() => no(new Error("timeout")), 25000))]);
-      const voices: (AudioBuffer | null)[] = await Promise.all(
-        plan.scenes.map(async (s: any) => {
+      const voices: (AudioBuffer | null)[] = [];
+      for (let n = 0; n < plan.scenes.length; n += 4) {
+        voices.push(...(await Promise.all(
+        plan.scenes.slice(n, n + 4).map(async (s: any) => {
           try {
             const { data } = await limit(supabase.functions.invoke("fall-back-flow", { body: { action: "voice", text: s.caption, speaker: "anushka" } }));
             return await limit(decode(data.voice.audio_base64));
@@ -164,7 +177,8 @@ function VideoMaker({ plan }: { plan: any }) {
             setStatus(`Making voice... ${++done} of ${plan.scenes.length}`);
           }
         })
-      );
+        )));
+      }
       const planned: number[] = plan.scenes.map((s: any) => s.duration / (s.speed || 1));
       const target = planned.reduce((x, y) => x + y, 0);
       const spoken = voices.reduce((x, v) => x + (v?.duration ?? 0), 0);
@@ -269,6 +283,8 @@ function VideoMaker({ plan }: { plan: any }) {
 export default function App() {
   const [mode, setMode] = useState<Mode>("create");
   const [loading, setLoading] = useState<string | null>(null);
+  const scriptPart = React.useRef<{ key: string; script: any } | null>(null);
+  const mediaPart = React.useRef<{ script: any; list: any[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [projectId, setProjectId] = useState<string | null>(null);
@@ -302,16 +318,17 @@ export default function App() {
     setEditPlan(null);
     try {
       const id = await ensureProject("create", topic.trim());
-      const res = await callFallBackFlow({
-        action: "script",
-        projectId: id,
-        topic: topic.trim(),
-        language,
-        aspectRatio,
-        duration,
-      });
-      const script = res.script as ScriptResult;
-      setScriptData(script);
+      const key = JSON.stringify([topic.trim(), language, duration]);
+      let done: any = scriptPart.current?.key === key ? scriptPart.current.script : undefined;
+      for (;;) {
+        const res = await call("studio-flow", { action: "script", parts: true, done, projectId: id, topic: topic.trim(), language, aspectRatio, duration });
+        done = res.script;
+        scriptPart.current = { key, script: done };
+        setScriptData(done as ScriptResult);
+        if (res.complete) break;
+        setLoading(`Writing script... ${done.scenes.length} of ${res.count} scenes`);
+      }
+      scriptPart.current = null;
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -324,12 +341,16 @@ export default function App() {
     setError(null);
     setLoading("Searching Openverse, Pixabay, Wikipedia and Wikimedia...");
     try {
-      const { data, error: mediaError } = await supabase.functions.invoke("media-flow", {
-        body: { action: "media", script: scriptData },
-      });
-      if (mediaError || !data?.media) throw new Error(data?.error ?? "Image search failed. Try again.");
-      const media = data.media as SceneMediaResult[];
-      setMediaData(media);
+      const all: any[] = (scriptData as any).scenes;
+      const list: any[] = mediaPart.current?.script === scriptData ? [...mediaPart.current.list] : [];
+      while (list.length < all.length) {
+        setLoading(`Finding pictures... ${list.length} of ${all.length} scenes`);
+        const data = await call("media-flow", { action: "media", script: { ...(scriptData as any), scenes: all.slice(list.length, list.length + 4) } });
+        list.push(...data.media);
+        mediaPart.current = { script: scriptData, list: [...list] };
+        setMediaData([...list] as SceneMediaResult[]);
+      }
+      mediaPart.current = null;
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -342,12 +363,20 @@ export default function App() {
     setError(null);
     setLoading("Building FFmpeg edit plan...");
     try {
-      const plan = await runVideoEditorPlan({
-        projectId,
-        aspectRatio,
-        script: scriptData,
-        media: mediaData,
-      });
+      const all: any[] = (scriptData as any).scenes;
+      let plan: any = null;
+      for (let n = 0; n < all.length; n += 8) {
+        setLoading(`Building edit plan... ${n} of ${all.length} scenes`);
+        const part = all.slice(n, n + 8);
+        const ids = new Set(part.map((s) => s.id));
+        const data = await call("studio-flow", {
+          action: "edit_plan",
+          aspectRatio,
+          script: { ...(scriptData as any), scenes: part },
+          media: (mediaData as any[]).filter((m) => ids.has(m.sceneId)).map((m) => ({ ...m, matches: m.matches.slice(0, 1) })),
+        });
+        plan = plan ? { ...plan, scenes: [...plan.scenes, ...data.editPlan.scenes] } : data.editPlan;
+      }
       setEditPlan(plan);
     } catch (e: any) {
       setError(e.message);
@@ -518,7 +547,7 @@ export default function App() {
                   <input
                     type="number"
                     min={10}
-                    max={180}
+                    max={600}
                     style={{ ...inputStyle, width: 90 }}
                     value={duration}
                     onChange={(e) => setDuration(Number(e.target.value))}
