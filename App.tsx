@@ -321,6 +321,262 @@ function TextControls({ plan, scene, look, lookScene }: { plan: any; scene: any;
   );
 }
 
+const TRANSITIONS = ["cut", "fade", "fade black", "fade white", "flash", "zoom", "zoom out", "spin", "blur", "pixelate", "slide left", "slide right", "slide up", "slide down", "push left", "push right", "push up", "push down", "wipe left", "wipe right", "wipe up", "wipe down", "circle open", "split", "blinds"];
+const MOTIONS = ["zoom in", "zoom out", "move left", "move right", "move up", "move down", "diagonal up", "diagonal down", "pulse", "bounce", "swing", "spin slowly", "float", "still"];
+const FILTERS = ["normal", "black and white", "sepia", "warm", "cool", "vivid", "vintage", "invert", "noir", "faded", "dreamy", "dramatic", "pastel"];
+const EFFECTS = ["none", "vignette", "shake", "glitch", "film grain", "snow", "confetti", "rain", "bokeh", "sparkles", "hearts", "light leak", "letterbox", "pixelate", "rgb split", "old film", "mirror", "frame", "flicker", "fire sparks", "bubbles"];
+
+const LOOK_DEFAULTS: any = { transition: "cut", transitionTime: 0.5, easing: "linear", positionX: 0, positionY: 0, hue: 0, tint: "#ff8800", tintStrength: 0, fadeLook: 0, effect2: "none", motion: "zoom in", zoomAmount: 1.12, rotate: 0, flip: "none", fit: "fill", filter: "normal", brightness: 1, contrast: 1, saturation: 1, warmth: 0, blur: 0, effect: "none", effectStrength: 1 };
+
+function LookControls({ plan, scene, lookScene, lookAll }: { plan: any; scene: any; lookScene: (v: any) => void; lookAll: (v: any) => void }) {
+  const [all, setAll] = useState(false);
+  const value = (k: string) => scene[k] ?? plan[k] ?? LOOK_DEFAULTS[k];
+  const set = (k: string, v: any) => (all ? lookAll({ [k]: v }) : lookScene({ [k]: v }));
+  const row: React.CSSProperties = { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 10, fontSize: 12 };
+  const pick = (label: string, k: string, options: string[]) => (
+    <label>
+      {label}{" "}
+      <select style={{ padding: 8, borderRadius: 8, background: "#23264a", color: "#e0e7ff" }} value={value(k)} onChange={(e) => set(k, e.target.value)}>
+        {options.map((o) => (
+          <option key={o} value={o}>{o}</option>
+        ))}
+      </select>
+    </label>
+  );
+  const range = (label: string, k: string, min: number, max: number, step: number) => (
+    <label>
+      {label} <input type="range" min={min} max={max} step={step} value={value(k)} onChange={(e) => set(k, Number(e.target.value))} /> {value(k)}
+    </label>
+  );
+  return (
+    <div>
+      <div style={row}>
+        <label><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> apply to all scenes</label>
+      </div>
+      <div style={row}>
+        <b>Transition:</b>
+        {pick("Type", "transition", TRANSITIONS)}
+        {range("Seconds", "transitionTime", 0.2, 2, 0.1)}
+      </div>
+      <div style={row}>
+        <b>Movement:</b>
+        {pick("Type", "motion", MOTIONS)}
+        {pick("Easing", "easing", ["linear", "smooth", "ease in", "ease out"])}
+        {range("Position X", "positionX", -50, 50, 1)}
+        {range("Position Y", "positionY", -50, 50, 1)}
+        {range("Zoom", "zoomAmount", 1, 3, 0.05)}
+        {range("Rotate", "rotate", -180, 180, 5)}
+        {pick("Flip", "flip", ["none", "horizontal", "vertical"])}
+        {pick("Fit", "fit", ["fill", "fit"])}
+      </div>
+      <div style={row}>
+        <b>Colour:</b>
+        {pick("Filter", "filter", FILTERS)}
+        {range("Hue", "hue", -180, 180, 5)}
+        <label>Tint <input type="color" value={value("tint")} onChange={(e) => set("tint", e.target.value)} /></label>
+        {range("Tint strength", "tintStrength", 0, 1, 0.05)}
+        {range("Fade", "fadeLook", 0, 1, 0.05)}
+        {range("Brightness", "brightness", 0.3, 1.8, 0.05)}
+        {range("Contrast", "contrast", 0.3, 2, 0.05)}
+        {range("Saturation", "saturation", 0, 3, 0.1)}
+        {range("Warmth", "warmth", 0, 1, 0.05)}
+        {range("Blur", "blur", 0, 20, 1)}
+      </div>
+      <div style={row}>
+        <b>Effect:</b>
+        {pick("Type", "effect", EFFECTS)}
+        {pick("Second", "effect2", EFFECTS)}
+        {range("Strength", "effectStrength", 0.2, 3, 0.1)}
+      </div>
+    </div>
+  );
+}
+
+// draws one frame of a scene: transition, movement, colour and effects
+function drawScene(ctx: CanvasRenderingContext2D, W: number, H: number, img: any, last: HTMLCanvasElement, plan: any, s: any, index: number, passed: number, ms: number) {
+  const get = (k: string) => s[k] ?? plan[k] ?? LOOK_DEFAULTS[k];
+  const raw = Math.min(1, passed / ms);
+  const easing = get("easing");
+  const p = easing === "smooth" ? raw * raw * (3 - 2 * raw) : easing === "ease in" ? raw * raw : easing === "ease out" ? raw * (2 - raw) : raw;
+  const full: string = get("transition");
+  const type = full.replace(/ (left|right|up|down)$/, "");
+  const dir = full.split(" ").pop();
+  const dx = dir === "left" ? 1 : dir === "right" ? -1 : 0;
+  const dy = dir === "up" ? 1 : dir === "down" ? -1 : 0;
+  const t = index > 0 && full !== "cut" ? Math.min(1, passed / (get("transitionTime") * 1000)) : 1;
+  const motion = get("motion");
+  const amount = get("zoomAmount");
+  const effects: string[] = [get("effect"), get("effect2")];
+  const has = (name: string) => effects.includes(name);
+  const k = get("effectStrength");
+  const wave = Math.sin(passed / 300);
+
+  let zoom = motion === "zoom in" ? 1 + (amount - 1) * p : motion === "zoom out" ? amount - (amount - 1) * p : motion === "still" ? 1 : Math.max(1.15, amount);
+  if (motion === "pulse") zoom = 1.05 + 0.06 * (1 + wave);
+  if (type === "zoom") zoom *= 1.4 - 0.4 * t;
+  if (full === "zoom out") zoom *= 0.6 + 0.4 * t;
+  const panX = motion === "move left" ? 0.5 - p : motion === "move right" || motion.startsWith("diagonal") ? p - 0.5 : 0;
+  const panY = motion === "move up" || motion === "diagonal up" ? 0.5 - p : motion === "move down" || motion === "diagonal down" ? p - 0.5 : 0;
+  const bounce = motion === "bounce" ? -Math.abs(Math.sin(passed / 250)) * 40 : motion === "float" ? wave * 25 : 0;
+  const turn = get("rotate") + (motion === "swing" ? wave * 6 : motion === "spin slowly" ? p * 20 : 0);
+
+  const iw = img.videoWidth || img.width;
+  const ih = img.videoHeight || img.height;
+  const scale = (get("fit") === "fit" ? Math.min(W / iw, H / ih) : Math.max(W / iw, H / ih)) * zoom;
+  const w = iw * scale;
+  const h = ih * scale;
+  const preset: any = { "black and white": "grayscale(1)", sepia: "sepia(1)", warm: "sepia(0.35) saturate(1.3)", cool: "hue-rotate(15deg) saturate(0.85)", vivid: "saturate(1.7) contrast(1.1)", vintage: "sepia(0.5) contrast(0.85) brightness(1.1)", invert: "invert(1)", noir: "grayscale(1) contrast(1.5) brightness(0.85)", faded: "saturate(0.6) contrast(0.8) brightness(1.15)", dreamy: "brightness(1.15) saturate(1.2) blur(2px)", dramatic: "contrast(1.45) saturate(1.2) brightness(0.9)", pastel: "saturate(0.7) brightness(1.25) contrast(0.85)" };
+  const soft = get("blur") + (type === "blur" ? (1 - t) * 30 : 0);
+
+  ctx.save();
+  ctx.fillStyle = "#000";
+  if (t >= 1) ctx.fillRect(0, 0, W, H);
+  else if (type === "push") ctx.drawImage(last, -W * t * dx, -H * t * dy);
+  else if (full === "fade black" || full === "fade white") {
+    ctx.fillStyle = full === "fade white" ? "#fff" : "#000";
+    ctx.fillRect(0, 0, W, H);
+    if (t < 0.5) {
+      ctx.globalAlpha = 1 - t * 2;
+      ctx.drawImage(last, 0, 0);
+    }
+    ctx.globalAlpha = Math.max(0, t * 2 - 1);
+  } else ctx.drawImage(last, 0, 0);
+  if (type === "fade" || type === "zoom" || type === "blur" || type === "pixelate" || full === "zoom out") ctx.globalAlpha = t;
+  if (t < 1 && (type === "slide" || type === "push")) ctx.translate(W * (1 - t) * dx, H * (1 - t) * dy);
+  if (t < 1 && (type === "wipe" || full === "circle open" || full === "split" || full === "blinds")) {
+    ctx.beginPath();
+    if (full === "circle open") ctx.arc(W / 2, H / 2, t * Math.hypot(W, H) * 0.55, 0, Math.PI * 2);
+    else if (full === "split") ctx.rect((W / 2) * (1 - t), 0, W * t, H);
+    else if (full === "blinds") for (let n = 0; n < 10; n++) ctx.rect(0, (n * H) / 10, W, (H / 10) * t);
+    else ctx.rect(dx === 1 ? W * (1 - t) : 0, dy === 1 ? H * (1 - t) : 0, dx ? W * t : W, dy ? H * t : H);
+    ctx.clip();
+  }
+  if (full === "spin" && t < 1) {
+    ctx.translate(W / 2, H / 2);
+    ctx.rotate((1 - t) * Math.PI);
+    ctx.scale(t, t);
+    ctx.translate(-W / 2, -H / 2);
+  }
+  if ((get("fit") === "fit" || turn) && t >= 1) ctx.fillRect(0, 0, W, H);
+  const shake = has("shake") ? 14 * k : 0;
+  ctx.translate(W / 2 + panX * (w - W) + (get("positionX") / 100) * W + (Math.random() - 0.5) * shake, H / 2 + panY * (h - H) + (get("positionY") / 100) * H + bounce + (Math.random() - 0.5) * shake);
+  ctx.rotate((turn * Math.PI) / 180);
+  ctx.scale(get("flip") === "horizontal" ? -1 : 1, get("flip") === "vertical" ? -1 : 1);
+  ctx.filter = `${preset[get("filter")] ?? ""} brightness(${get("brightness")}) contrast(${get("contrast")}) saturate(${get("saturation")}) sepia(${get("warmth")}) hue-rotate(${get("hue")}deg) blur(${soft}px)`;
+  ctx.drawImage(img, -w / 2, -h / 2, w, h);
+  ctx.restore();
+
+  ctx.save();
+  const fill = (colour: string, alpha = 1, x = 0, y = 0, wide = W, high = H) => {
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = colour;
+    ctx.fillRect(x, y, wide, high);
+    ctx.globalAlpha = 1;
+  };
+  const dot = (colour: string, x: number, y: number, r: number) => {
+    ctx.fillStyle = colour;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  if (get("tintStrength")) {
+    ctx.globalCompositeOperation = "soft-light";
+    fill(get("tint"), get("tintStrength"));
+    ctx.globalCompositeOperation = "source-over";
+  }
+  if (get("fadeLook")) fill("#d9d4cc", get("fadeLook") * 0.5);
+  if (has("pixelate") || (type === "pixelate" && t < 1)) {
+    const block = Math.max(2, Math.round(type === "pixelate" && t < 1 ? (1 - t) * 60 : 8 * k));
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(ctx.canvas, 0, 0, W, H, 0, 0, Math.ceil(W / block), Math.ceil(H / block));
+    ctx.drawImage(ctx.canvas, 0, 0, Math.ceil(W / block), Math.ceil(H / block), 0, 0, W, H);
+    ctx.imageSmoothingEnabled = true;
+  }
+  if (has("mirror")) {
+    ctx.translate(W, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(ctx.canvas, 0, 0, W / 2, H, 0, 0, W / 2, H);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+  if (has("rgb split")) {
+    ctx.globalCompositeOperation = "screen";
+    ctx.globalAlpha = 0.25;
+    ctx.drawImage(ctx.canvas, 10 * k, 0);
+    ctx.drawImage(ctx.canvas, -10 * k, 0);
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
+  }
+  if (type === "flash" && t < 1) fill("#fff", 1 - t);
+  if (has("vignette") || has("old film")) {
+    const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.7);
+    g.addColorStop(0, "rgba(0,0,0,0)");
+    g.addColorStop(1, `rgba(0,0,0,${Math.min(1, 0.6 * k)})`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+  }
+  if (has("glitch") && Math.random() < 0.2 * k) {
+    for (let n = 0; n < 6; n++) {
+      const y = Math.random() * H;
+      ctx.drawImage(ctx.canvas, 0, y, W, 30, (Math.random() - 0.5) * 120 * k, y, W, 30);
+      fill(n % 2 ? "#ff0050" : "#00ffff", 0.25, 0, y, W, 6);
+    }
+  }
+  if (has("film grain") || has("old film")) {
+    for (let n = 0; n < 900 * k; n++) fill(Math.random() > 0.5 ? "#fff" : "#000", 0.25, Math.random() * W, Math.random() * H, 3, 3);
+  }
+  if (has("old film")) {
+    fill("#704214", 0.2);
+    for (let n = 0; n < 3; n++) fill("#fff", 0.35, Math.random() * W, 0, 2, H);
+  }
+  if (has("flicker")) fill("#000", Math.random() * 0.25 * k);
+  if (has("light leak")) {
+    const g = ctx.createRadialGradient(W * p, H * 0.2, 0, W * p, H * 0.2, W * 0.8);
+    g.addColorStop(0, `rgba(255,150,50,${Math.min(0.8, 0.45 * k)})`);
+    g.addColorStop(1, "rgba(255,150,50,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+  }
+  const particles = (count: number, draw: (n: number, x: number, y: number) => void, speed: number) => {
+    for (let n = 0; n < count * k; n++) {
+      const x = ((n * 137.5) % W) + Math.sin(passed / 500 + n) * 20;
+      const travel = n * 89 + passed * speed * (1 + (n % 5) * 0.3);
+      draw(n, x, speed > 0 ? travel % H : H + (travel % H));
+    }
+  };
+  const colours = ["#f43f5e", "#22d3ee", "#facc15", "#a855f7", "#4ade80"];
+  const emoji = (mark: string, x: number, y: number, size: number) => {
+    ctx.font = `${size}px sans-serif`;
+    ctx.fillStyle = "#fff";
+    ctx.fillText(mark, x, y);
+  };
+  if (has("snow")) particles(90, (n, x, y) => dot("rgba(255,255,255,0.85)", x, y, 3 + (n % 4)), 0.1);
+  if (has("confetti")) particles(90, (n, x, y) => fill(colours[n % 5], 1, x, y, 10, 16), 0.15);
+  if (has("rain")) particles(160, (_, x, y) => fill("#bfdbfe", 0.55, x, y, 2, 28), 0.9);
+  if (has("bokeh")) particles(25, (n, x, y) => dot("rgba(255,230,170,0.22)", x, y, 14 + (n % 5) * 8), 0.02);
+  if (has("sparkles")) particles(30, (n, x, y) => Math.sin(passed / 120 + n) > 0 && emoji("✨", x, y, 30), 0.02);
+  if (has("hearts")) particles(18, (_, x, y) => emoji("❤️", x, y, 36), -0.12);
+  if (has("fire sparks")) particles(70, (n, x, y) => dot(n % 2 ? "#fb923c" : "#facc15", x, y, 2 + (n % 3)), -0.2);
+  if (has("bubbles")) {
+    particles(30, (n, x, y) => {
+      ctx.strokeStyle = "rgba(255,255,255,0.7)";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(x, y, 10 + (n % 4) * 6, 0, Math.PI * 2);
+      ctx.stroke();
+    }, -0.1);
+  }
+  if (has("letterbox")) {
+    fill("#000", 1, 0, 0, W, H * 0.1);
+    fill("#000", 1, 0, H * 0.9, W, H * 0.1);
+  }
+  if (has("frame")) {
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 24 * k;
+    ctx.strokeRect(0, 0, W, H);
+  }
+  ctx.restore();
+}
+
 function Timeline({ plan, onChange }: { plan: any; onChange: (plan: any) => void }) {
   const [selected, setSelected] = useState(0);
   const [history, setHistory] = useState<any[]>([]);
@@ -408,17 +664,11 @@ function Timeline({ plan, onChange }: { plan: any; onChange: (plan: any) => void
       </div>
       <div style={row}>
         <b>This scene:</b>
-        {pick("Transition", scene.transition ?? "cut", ["cut", "fade", "slide", "zoom"], (v) => lookScene({ transition: v }))}
-        {pick("Movement", scene.motion ?? "zoom in", ["zoom in", "zoom out", "move left", "move right", "still"], (v) => lookScene({ motion: v }))}
         {pick("Sticker", scene.sticker ?? "none", ["none", "🔥", "😍", "😂", "🚀", "⭐", "❤️", "👉", "✅"], (v) => lookScene({ sticker: v }))}
         <label style={{ fontSize: 12 }}>My photo or video <input type="file" accept="image/*,video/*" onChange={(e) => own(e.target.files?.[0])} /></label>
       </div>
       <TextControls plan={plan} scene={scene} look={look} lookScene={lookScene} />
-      <div style={row}>
-        <b>Filter:</b>
-        {pick("Style", plan.filter ?? "normal", ["normal", "black and white", "warm", "cool", "vivid"], (v) => look({ filter: v }))}
-        {slider("Brightness", "brightness", 1, 1.6)}
-      </div>
+      <LookControls plan={plan} scene={scene} lookScene={lookScene} lookAll={(v) => look({ ...v, scenes: scenes.map((x) => ({ ...x, ...v })) })} />
       <div style={row}>
         <b>Sound:</b>
         {slider("Voice", "voiceVolume", 1, 2)}
@@ -561,26 +811,10 @@ function VideoMaker({ plan }: { plan: any }) {
           img.playbackRate = s.speed || 1;
           await img.play();
         }
-        const tone = ({ "black and white": "grayscale(1)", warm: "sepia(0.35) saturate(1.3)", cool: "hue-rotate(15deg) saturate(0.85)", vivid: "saturate(1.7) contrast(1.1)" } as any)[plan.filter] ?? "";
         const start = performance.now();
         while (performance.now() - start < ms) {
           const passed = performance.now() - start;
-          const p = passed / ms;
-          const t = i > 0 && s.transition && s.transition !== "cut" ? Math.min(1, passed / 500) : 1;
-          const motion = s.motion ?? "zoom in";
-          let zoom = motion === "zoom in" ? 1 + 0.12 * p : motion === "zoom out" ? 1.12 - 0.12 * p : motion === "still" ? 1 : 1.15;
-          if (s.transition === "zoom") zoom *= 1.4 - 0.4 * t;
-          const pan = motion === "move left" ? 0.5 - p : motion === "move right" ? p - 0.5 : 0;
-          const iw = img.videoWidth || img.width;
-          const ih = img.videoHeight || img.height;
-          const scale = Math.max(W / iw, H / ih) * zoom;
-          if (t < 1) ctx.drawImage(last, 0, 0);
-          ctx.save();
-          if (s.transition === "fade" || s.transition === "zoom") ctx.globalAlpha = t;
-          if (s.transition === "slide") ctx.translate(W * (1 - t), 0);
-          ctx.filter = `${tone} brightness(${plan.brightness ?? 1})`;
-          ctx.drawImage(img, (W - iw * scale) / 2 + pan * (iw * scale - W), (H - ih * scale) / 2, iw * scale, ih * scale);
-          ctx.restore();
+          drawScene(ctx, W, H, img, last, plan, s, i, passed, ms);
           ctx.textAlign = "center";
           if (s.sticker && s.sticker !== "none") {
             ctx.font = "140px sans-serif";
