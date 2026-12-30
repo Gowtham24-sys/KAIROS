@@ -131,6 +131,196 @@ function SceneImage({ item, scene, style, onChange }: { item: any; scene: any; s
   );
 }
 
+const FONTS: Record<string, string> = {
+  sans: "Poppins",
+  serif: "Merriweather",
+  cursive: "Dancing Script",
+  handwriting: "Caveat",
+  marker: "Permanent Marker",
+  "bold display": "Bebas Neue",
+  elegant: "Playfair Display",
+  monospace: "Roboto Mono",
+};
+const FONT_CSS = "@import url('https://fonts.googleapis.com/css2?family=Poppins:ital,wght@0,400;0,700;1,400&family=Merriweather:ital,wght@0,400;0,700;1,400&family=Dancing+Script:wght@400;700&family=Caveat:wght@400;700&family=Permanent+Marker&family=Bebas+Neue&family=Playfair+Display:ital,wght@0,400;0,700;1,400&family=Roboto+Mono:wght@400;700&display=swap');";
+const ANIMS = ["none", "fade", "pop", "zoom", "slide up", "slide down", "slide left", "slide right"];
+
+// draws both captions and titles; passed and ms are the scene's elapsed and total time
+function drawText(ctx: CanvasRenderingContext2D, W: number, H: number, text: string, o: any, passed: number, ms: number) {
+  if (!text) return;
+  const size = o.size;
+  const font = `${o.italic === "on" ? "italic " : ""}${o.bold === "off" ? 400 : 700} ${size}px "${FONTS[o.font] ?? "Poppins"}", sans-serif`;
+  const words = String(o.case === "uppercase" ? text.toUpperCase() : text).split(" ");
+  ctx.save();
+  ctx.font = font;
+  const lines: string[] = [""];
+  for (const word of words) {
+    const next = (lines[lines.length - 1] + " " + word).trim();
+    if (ctx.measureText(next).width > W - 80 && lines[lines.length - 1]) lines.push(word);
+    else lines[lines.length - 1] = next;
+  }
+  const lineHeight = size * 1.35;
+  const block = lines.length * lineHeight;
+  const top = o.place === "top" ? 70 : o.place === "middle" ? (H - block) / 2 : H - block - 90;
+  const width = Math.max(...lines.map((l) => ctx.measureText(l).width));
+  const left = o.align === "left" ? 40 : o.align === "right" ? W - 40 - width : (W - width) / 2;
+
+  const apply = (anim: string, t: number) => {
+    if (anim === "fade") ctx.globalAlpha *= t;
+    if (anim === "pop" || anim === "zoom") {
+      const k = anim === "pop" ? (t < 1 ? 0.3 + 0.9 * t - 0.2 * t * t : 1) : 2 - t;
+      ctx.globalAlpha *= Math.min(1, t * 2);
+      ctx.translate(W / 2, top + block / 2);
+      ctx.scale(k, k);
+      ctx.translate(-W / 2, -(top + block / 2));
+    }
+    if (anim === "slide up") ctx.translate(0, (1 - t) * (H - top));
+    if (anim === "slide down") ctx.translate(0, -(1 - t) * (top + block));
+    if (anim === "slide left") ctx.translate((1 - t) * W, 0);
+    if (anim === "slide right") ctx.translate(-(1 - t) * W, 0);
+  };
+  if (passed < 500) apply(o.animIn, passed / 500);
+  if (ms - passed < 500) apply(o.animOut, Math.max(0, (ms - passed) / 500));
+
+  if (o.bg && o.bg !== "none") {
+    ctx.save();
+    ctx.globalAlpha *= o.bgOpacity ?? 0.6;
+    ctx.fillStyle = o.bg;
+    ctx.fillRect(left - 20, top - 14, width + 40, block + 24);
+    ctx.restore();
+  }
+  if (o.shadow === "on") {
+    ctx.shadowColor = "rgba(0,0,0,0.9)";
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetY = 4;
+  }
+  const share = Math.min(1, passed / (ms * 0.75));
+  let letters = o.animIn === "typewriter" ? Math.ceil(share * lines.join("").length) : Infinity;
+  let shown = o.animIn === "word by word" ? Math.ceil(share * words.length) : Infinity;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  lines.forEach((line, n) => {
+    const x = o.align === "left" ? 40 : o.align === "right" ? W - 40 - ctx.measureText(line).width : (W - ctx.measureText(line).width) / 2;
+    let part = line.slice(0, Math.max(0, letters));
+    letters -= line.length;
+    const count = line.split(" ").length;
+    if (shown !== Infinity) part = line.split(" ").slice(0, Math.max(0, shown)).join(" ");
+    shown -= count;
+    const y = top + n * lineHeight;
+    if (o.outline && o.outline !== "none") {
+      ctx.lineJoin = "round";
+      ctx.lineWidth = Math.max(4, size / 7);
+      ctx.strokeStyle = o.outline;
+      ctx.strokeText(part, x, y);
+    }
+    ctx.fillStyle = o.color;
+    ctx.fillText(part, x, y);
+  });
+  ctx.restore();
+}
+
+function captionStyle(plan: any, scene: any) {
+  const s = { ...plan, ...scene.captionStyle };
+  return {
+    show: s.captions !== "off",
+    font: s.captionFont ?? "sans",
+    bold: s.captionBold ?? "on",
+    italic: s.captionItalic ?? "off",
+    color: s.captionColor ?? "#ffffff",
+    size: ({ small: 30, medium: 40, large: 56, huge: 80 } as any)[s.captionSize] ?? Number(s.captionSize ?? 40),
+    outline: s.captionOutline ?? "none",
+    shadow: s.captionShadow ?? "off",
+    bg: s.captionBg ?? "black",
+    bgOpacity: s.captionBgOpacity ?? 0.6,
+    place: s.captionPlace ?? "bottom",
+    align: s.captionAlign ?? "center",
+    case: s.captionCase ?? "normal",
+    animIn: s.captionAnimation ?? "none",
+    animOut: "none",
+  };
+}
+
+function TextControls({ plan, scene, look, lookScene }: { plan: any; scene: any; look: (v: any) => void; lookScene: (v: any) => void }) {
+  const [only, setOnly] = useState(false);
+  const [text, setText] = useState("");
+  const [title, setTitle] = useState<any>({ font: "bold display", color: "#ffffff", size: 72, place: "top", animIn: "pop", animOut: "fade" });
+  const [whole, setWhole] = useState(false);
+  const now = captionStyle(plan, only ? scene : {});
+  const set = (key: string, value: any) => (only ? lookScene({ captionStyle: { ...scene.captionStyle, [key]: value } }) : look({ [key]: value }));
+  const box: React.CSSProperties = { padding: 8, borderRadius: 8, background: "#23264a", color: "#e0e7ff", border: "1px solid #4f46e5" };
+  const row: React.CSSProperties = { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 10, fontSize: 12 };
+  const pick = (label: string, value: any, options: string[], change: (v: string) => void) => (
+    <label>
+      {label}{" "}
+      <select style={box} value={value} onChange={(e) => change(e.target.value)}>
+        {options.map((o) => (
+          <option key={o} value={o}>{o}</option>
+        ))}
+      </select>
+    </label>
+  );
+  const colour = (label: string, value: string, change: (v: string) => void) => (
+    <label>
+      {label} <input type="color" value={/^#[0-9a-f]{6}$/i.test(value) ? value : "#000000"} onChange={(e) => change(e.target.value)} />
+    </label>
+  );
+  const range = (label: string, value: number, min: number, max: number, step: number, change: (v: number) => void) => (
+    <label>
+      {label} <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => change(Number(e.target.value))} />
+    </label>
+  );
+  const titles: any[] = [...(plan.titles ?? []), ...(scene.titles ?? [])];
+  const add = () => {
+    if (!text.trim()) return;
+    const next = { ...title, text: text.trim() };
+    if (whole) look({ titles: [...(plan.titles ?? []), next] });
+    else lookScene({ titles: [...(scene.titles ?? []), next] });
+    setText("");
+  };
+
+  return (
+    <div>
+      <div style={row}>
+        <b>Captions:</b>
+        <label><input type="checkbox" checked={only} onChange={(e) => setOnly(e.target.checked)} /> this scene only</label>
+        {pick("Show", now.show ? "on" : "off", ["on", "off"], (v) => set("captions", v))}
+        {pick("Font", now.font, Object.keys(FONTS), (v) => set("captionFont", v))}
+        {pick("Bold", now.bold, ["on", "off"], (v) => set("captionBold", v))}
+        {pick("Italic", now.italic, ["on", "off"], (v) => set("captionItalic", v))}
+        {pick("Capitals", now.case, ["normal", "uppercase"], (v) => set("captionCase", v))}
+        {colour("Color", now.color, (v) => set("captionColor", v))}
+        {range("Size", now.size, 20, 140, 2, (v) => set("captionSize", v))}
+        {colour("Outline", now.outline, (v) => set("captionOutline", v))}
+        <button style={box} onClick={() => set("captionOutline", "none")}>No outline</button>
+        {pick("Shadow", now.shadow, ["on", "off"], (v) => set("captionShadow", v))}
+        {colour("Box", now.bg, (v) => set("captionBg", v))}
+        <button style={box} onClick={() => set("captionBg", "none")}>No box</button>
+        {range("Box strength", now.bgOpacity, 0, 1, 0.1, (v) => set("captionBgOpacity", v))}
+        {pick("Place", now.place, ["top", "middle", "bottom"], (v) => set("captionPlace", v))}
+        {pick("Align", now.align, ["left", "center", "right"], (v) => set("captionAlign", v))}
+        {pick("Animation", now.animIn, [...ANIMS, "typewriter", "word by word"], (v) => set("captionAnimation", v))}
+      </div>
+      <div style={row}>
+        <b>Title:</b>
+        <input style={{ ...box, minWidth: 160 }} placeholder="Title text" value={text} onChange={(e) => setText(e.target.value)} />
+        {pick("Font", title.font, Object.keys(FONTS), (v) => setTitle({ ...title, font: v }))}
+        {colour("Color", title.color, (v) => setTitle({ ...title, color: v }))}
+        {range("Size", title.size, 20, 200, 4, (v) => setTitle({ ...title, size: v }))}
+        {pick("Place", title.place, ["top", "middle", "bottom"], (v) => setTitle({ ...title, place: v }))}
+        {pick("Enter", title.animIn, ANIMS, (v) => setTitle({ ...title, animIn: v }))}
+        {pick("Exit", title.animOut, ANIMS, (v) => setTitle({ ...title, animOut: v }))}
+        <label><input type="checkbox" checked={whole} onChange={(e) => setWhole(e.target.checked)} /> on every scene</label>
+        <button style={box} onClick={add}>Add title</button>
+      </div>
+      {titles.map((t, i) => (
+        <div key={i} style={row}>
+          “{t.text}”
+          <button style={box} onClick={() => (i < (plan.titles ?? []).length ? look({ titles: plan.titles.filter((_: any, n: number) => n !== i) }) : lookScene({ titles: scene.titles.filter((_: any, n: number) => n !== i - (plan.titles ?? []).length) }))}>Remove</button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Timeline({ plan, onChange }: { plan: any; onChange: (plan: any) => void }) {
   const [selected, setSelected] = useState(0);
   const [history, setHistory] = useState<any[]>([]);
@@ -223,13 +413,7 @@ function Timeline({ plan, onChange }: { plan: any; onChange: (plan: any) => void
         {pick("Sticker", scene.sticker ?? "none", ["none", "🔥", "😍", "😂", "🚀", "⭐", "❤️", "👉", "✅"], (v) => lookScene({ sticker: v }))}
         <label style={{ fontSize: 12 }}>My photo or video <input type="file" accept="image/*,video/*" onChange={(e) => own(e.target.files?.[0])} /></label>
       </div>
-      <div style={row}>
-        <b>Captions:</b>
-        {pick("Show", plan.captions ?? "on", ["on", "off"], (v) => look({ captions: v }))}
-        {pick("Size", plan.captionSize ?? "medium", ["small", "medium", "large"], (v) => look({ captionSize: v }))}
-        {pick("Color", plan.captionColor ?? "white", ["white", "yellow", "cyan", "lime", "pink"], (v) => look({ captionColor: v }))}
-        {pick("Place", plan.captionPlace ?? "bottom", ["top", "middle", "bottom"], (v) => look({ captionPlace: v }))}
-      </div>
+      <TextControls plan={plan} scene={scene} look={look} lookScene={lookScene} />
       <div style={row}>
         <b>Filter:</b>
         {pick("Style", plan.filter ?? "normal", ["normal", "black and white", "warm", "cool", "vivid"], (v) => look({ filter: v }))}
@@ -276,6 +460,7 @@ function VideoMaker({ plan }: { plan: any }) {
         } else el.onload = () => ok(el);
         el.src = s.file;
       })));
+      await Promise.race([Promise.all(Object.values(FONTS).map((f) => document.fonts.load(`700 40px "${f}"`))), new Promise((ok) => setTimeout(ok, 5000))]).catch(() => {});
       setStatus("Making voice...");
       const decode = (b64: string) => ac.decodeAudioData(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer);
       let failed = 0;
@@ -376,16 +561,6 @@ function VideoMaker({ plan }: { plan: any }) {
           img.playbackRate = s.speed || 1;
           await img.play();
         }
-        const size = ({ small: 30, medium: 40, large: 56 } as any)[plan.captionSize ?? "medium"];
-        const lineHeight = size * 1.3;
-        const font = `bold ${size}px sans-serif`;
-        const lines: string[] = [""];
-        ctx.font = font;
-        for (const word of String(s.caption || "").split(" ")) {
-          const next = (lines[lines.length - 1] + " " + word).trim();
-          if (ctx.measureText(next).width > W - 80) lines.push(word);
-          else lines[lines.length - 1] = next;
-        }
         const tone = ({ "black and white": "grayscale(1)", warm: "sepia(0.35) saturate(1.3)", cool: "hue-rotate(15deg) saturate(0.85)", vivid: "saturate(1.7) contrast(1.1)" } as any)[plan.filter] ?? "";
         const start = performance.now();
         while (performance.now() - start < ms) {
@@ -409,17 +584,14 @@ function VideoMaker({ plan }: { plan: any }) {
           ctx.textAlign = "center";
           if (s.sticker && s.sticker !== "none") {
             ctx.font = "140px sans-serif";
+            ctx.textBaseline = "alphabetic";
             ctx.fillStyle = "#fff";
             ctx.fillText(s.sticker, W * 0.78, H * 0.22);
           }
-          if (plan.captions !== "off") {
-            const block = lines.length * lineHeight;
-            const top = plan.captionPlace === "top" ? 60 : plan.captionPlace === "middle" ? (H - block) / 2 : H - block - 80;
-            ctx.fillStyle = "rgba(0,0,0,0.6)";
-            ctx.fillRect(0, top - 16, W, block + 32);
-            ctx.font = font;
-            ctx.fillStyle = plan.captionColor ?? "white";
-            lines.forEach((l, n) => ctx.fillText(l, W / 2, top + n * lineHeight + size));
+          const caption = captionStyle(plan, s);
+          if (caption.show) drawText(ctx, W, H, String(s.caption || ""), caption, passed, ms);
+          for (const title of [...(plan.titles ?? []), ...(s.titles ?? [])]) {
+            drawText(ctx, W, H, title.text, { bold: "on", align: "center", outline: "black", shadow: "on", ...title }, passed, ms);
           }
           await new Promise(requestAnimationFrame);
         }
@@ -541,21 +713,18 @@ export default function App() {
     setStage("plan");
     setLoading("Building FFmpeg edit plan...");
     try {
-      const all: any[] = (scriptData as any).scenes;
-      let plan: any = null;
-      for (let n = 0; n < all.length; n += 3) {
-        setLoading(`Building edit plan... ${n} of ${all.length} scenes`);
-        const part = all.slice(n, n + 3);
-        const ids = new Set(part.map((s) => s.id));
-        const data = await call("studio-flow", {
-          action: "edit_plan",
-          aspectRatio,
-          script: { ...(scriptData as any), scenes: part },
-          media: (mediaData as any[]).filter((m) => ids.has(m.sceneId)).map((m) => ({ ...m, matches: m.matches.slice(0, 1) })),
-        });
-        plan = plan ? { ...plan, scenes: [...plan.scenes, ...data.editPlan.scenes] } : data.editPlan;
-      }
-      if (topic.trim()) {
+      const media = mediaData as any[];
+      let plan: any = {
+        aspectRatio,
+        fps: 30,
+        overview: (scriptData as any).style ?? "",
+        scenes: (scriptData as any).scenes.flatMap((s: any) => {
+          const m = media.find((x) => x.sceneId === s.id)?.matches?.[0];
+          if (!m) return [];
+          return [{ id: s.id, file: m.url, isImage: true, start: 0, duration: s.duration, caption: s.dialogue, explanation: `While the voice says “${s.dialogue}”, the screen shows: ${s.visualHint}.` }];
+        }),
+      };
+      if (/edit|style|transition|caption|subtitle|title|font|filter|zoom|fade|slide|music|sticker|speed|colou?r/i.test(topic)) {
         setLoading("Applying your editing style...");
         try {
           const styled = await call("edit-chat", { plan, command: `This is my original video request. Apply only the editing instructions in it (transitions, movement, captions, filter, sound, speed, stickers, aspect ratio). Ignore what the video is about. Request: ${topic.trim()}` }, 1);
@@ -672,7 +841,7 @@ export default function App() {
       <div style={{ maxWidth: 820, margin: "0 auto" }}>
         <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
           <div>
-            <style>{"@keyframes spin { to { transform: rotate(360deg) } } h2 { color: #a5b4fc } button:disabled { opacity: 0.5 }"}</style>
+            <style>{FONT_CSS + "@keyframes spin { to { transform: rotate(360deg) } } h2 { color: #a5b4fc } button:disabled { opacity: 0.5 }"}</style>
             <h1 style={{ margin: 0, fontSize: 28, background: "linear-gradient(90deg, #22d3ee, #a855f7, #ec4899)", WebkitBackgroundClip: "text", color: "transparent" }}>AmiGo</h1>
             <p style={{ margin: "4px 0 0", fontSize: 13, color: "#a1a1aa" }}>
               AI Video Studio · Connected to <code style={{ color: "#d4d4d8" }}>studio-flow</code>
