@@ -910,6 +910,7 @@ function VideoMaker({ plan }: { plan: any }) {
   const [status, setStatus] = useState("");
   const [url, setUrl] = useState("");
   const [music, setMusic] = useState<File | null>(null);
+  const [tap, setTap] = useState<null | (() => void)>(null);
   const [credit, setCredit] = useState("");
   const wide = plan.aspectRatio === "16:9";
   const W = wide ? 1280 : 720;
@@ -994,15 +995,26 @@ function VideoMaker({ plan }: { plan: any }) {
         bgm.loop = true;
         bgm.connect(musicGain).connect(sceneMusic).connect(out);
       }
+      // if sound has not started, ask for one more tap, then continue with or without it
+      const tryResume = () => Promise.race([ac.resume().catch(() => {}), new Promise((ok) => setTimeout(ok, 3000))]);
+      await tryResume();
+      if (ac.state !== "running") {
+        setStatus("Pictures and voices are ready. Press Start recording.");
+        await new Promise<void>((done) => setTap(() => () => {
+          setTap(null);
+          tryResume().then(() => done());
+        }));
+      }
+      const silent = ac.state !== "running";
       const canvas = ref.current!;
       const ctx = canvas.getContext("2d")!;
-      const stream = new MediaStream([...canvas.captureStream(30).getVideoTracks(), ...out.stream.getAudioTracks()]);
+      const stream = new MediaStream([...canvas.captureStream(30).getVideoTracks(), ...(silent ? [] : out.stream.getAudioTracks())]);
       const recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
       const chunks: Blob[] = [];
       recorder.ondataavailable = (e) => chunks.push(e.data);
       recorder.onstop = () => {
         setUrl(URL.createObjectURL(new Blob(chunks, { type: "video/webm" })));
-        setStatus(missing.length ? `Video ready, but the picture for scene ${missing.join(", ")} did not load. Change it with Try another image or My photo, or wait and press Make Video again.` : failed ? `Video ready, but voice failed for ${failed} scene(s).` : "Video ready.");
+        setStatus(silent ? "Video ready, but without sound: your laptop did not start audio. Check that a speaker or headphone is selected in Windows, then restart Firefox." : missing.length ? `Video ready, but the picture for scene ${missing.join(", ")} did not load. Change it with Try another image or My photo, or wait and press Make Video again.` : failed ? `Video ready, but voice failed for ${failed} scene(s).` : "Video ready.");
         ac.close();
       };
       recorder.start();
@@ -1021,8 +1033,6 @@ function VideoMaker({ plan }: { plan: any }) {
       const last = document.createElement("canvas");
       last.width = W;
       last.height = H;
-      await Promise.race([ac.resume(), new Promise((ok) => setTimeout(ok, 2000))]);
-      if (ac.state !== "running") throw new Error("Your browser blocked sound. Allow autoplay for this site, then press Make Video again.");
       setStatus("Recording... keep this tab open.");
       for (let i = 0; i < plan.scenes.length; i++) {
         const s = plan.scenes[i];
@@ -1091,6 +1101,11 @@ function VideoMaker({ plan }: { plan: any }) {
         Make Video
       </button>
       <p style={{ color: "#d4d4d8" }}>{status}</p>
+      {tap && (
+        <button onClick={tap} style={{ padding: "12px 20px", borderRadius: 8, fontWeight: 700, cursor: "pointer", marginBottom: 10 }}>
+          Start recording
+        </button>
+      )}
       {credit && <p style={{ fontSize: 11, color: "#a1a1aa" }}>Music: {credit}</p>}
       <canvas ref={ref} width={W} height={H} style={{ width: "100%", maxWidth: wide ? 480 : 270, display: url ? "none" : "block" }} />
       {url && (
