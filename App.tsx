@@ -117,7 +117,7 @@ function SceneImage({ item, scene, style, onChange }: { item: any; scene: any; s
   return (
     <div>
       {current ? (
-        <img src={current.url} alt="Picture did not load. Try another." style={{ width: 200, borderRadius: 6, display: "block" }} />
+        <img crossOrigin="anonymous" src={current.url} alt="Picture did not load. Try another." style={{ width: 200, borderRadius: 6, display: "block" }} />
       ) : (
         <p>No photo found.</p>
       )}
@@ -634,6 +634,28 @@ function playSound(ac: AudioContext, out: AudioNode, name: string, volume: numbe
   if (name === "drum roll") for (let i = 0; i < 24; i++) hit(i * 0.05, 0.08, 0.3 + i / 40, 200, 150, "noise");
 }
 
+// each picture is downloaded once, kept, and retried if the photo site is busy
+const pictureCache = new Map<string, string>();
+async function keepPicture(url: string): Promise<string> {
+  if (!url.startsWith("http")) return url;
+  const saved = pictureCache.get(url);
+  if (saved) return saved;
+  for (let i = 0; i < 4; i++) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) {
+        const local = URL.createObjectURL(await res.blob());
+        pictureCache.set(url, local);
+        return local;
+      }
+    } catch {
+      // try again
+    }
+    await new Promise((ok) => setTimeout(ok, 4000 * (i + 1)));
+  }
+  return "";
+}
+
 function mediaElement(src: string, video: boolean): Promise<any> {
   return new Promise((ok) => {
     const el: any = document.createElement(video ? "video" : "img");
@@ -845,7 +867,7 @@ function Timeline({ plan, onChange }: { plan: any; onChange: (plan: any) => void
             {s.isVideo ? (
               <video src={s.file} muted style={{ width: "100%", height: 64, objectFit: "cover", display: "block" }} />
             ) : (
-              <img src={s.file} alt="" style={{ width: "100%", height: 64, objectFit: "cover", display: "block" }} />
+              <img crossOrigin="anonymous" src={s.file} alt="" style={{ width: "100%", height: 64, objectFit: "cover", display: "block" }} />
             )}
             <div style={{ fontSize: 11, textAlign: "center" }}>{i + 1} · {length(s).toFixed(1)}s</div>
           </div>
@@ -901,19 +923,24 @@ function VideoMaker({ plan }: { plan: any }) {
       setUrl("");
       setCredit("");
       setStatus("Loading images...");
-      const images: any[] = await Promise.all(plan.scenes.map((s: any) => new Promise<any>((ok, fail) => {
-        const el: any = document.createElement(s.isVideo ? "video" : "img");
-        el.crossOrigin = "anonymous";
-        el.onerror = () => fail(new Error("A picture or clip could not load"));
-        if (s.isVideo) {
-          el.muted = true;
-          el.loop = true;
-          el.playsInline = true;
-          el.preload = "auto";
-          el.onloadeddata = () => ok(el);
-        } else el.onload = () => ok(el);
-        el.src = s.file;
-      })));
+      const images: any[] = [];
+      const missing: number[] = [];
+      for (let n = 0; n < plan.scenes.length; n++) {
+        const s = plan.scenes[n];
+        setStatus(`Loading pictures... ${n + 1} of ${plan.scenes.length}`);
+        const src = s.isVideo ? s.file : await keepPicture(s.file);
+        let el = src ? await mediaElement(src, !!s.isVideo) : null;
+        if (!el) {
+          missing.push(n + 1);
+          el = document.createElement("canvas");
+          el.width = 720;
+          el.height = 1280;
+          el.getContext("2d").fillStyle = "#1e1b4b";
+          el.getContext("2d").fillRect(0, 0, 720, 1280);
+        } else if (s.isVideo) el.pause();
+        images.push(el);
+      }
+      if (missing.length === plan.scenes.length) throw new Error("No pictures could load. Wait 2 minutes and press Make Video again.");
       await Promise.race([Promise.all(Object.values(FONTS).map((f) => document.fonts.load(`700 40px "${f}"`))), new Promise((ok) => setTimeout(ok, 5000))]).catch(() => {});
       setStatus("Making voice...");
       const decode = (b64: string) => ac.decodeAudioData(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer);
@@ -975,7 +1002,7 @@ function VideoMaker({ plan }: { plan: any }) {
       recorder.ondataavailable = (e) => chunks.push(e.data);
       recorder.onstop = () => {
         setUrl(URL.createObjectURL(new Blob(chunks, { type: "video/webm" })));
-        setStatus(failed ? `Video ready, but voice failed for ${failed} scene(s).` : "Video ready.");
+        setStatus(missing.length ? `Video ready, but the picture for scene ${missing.join(", ")} did not load. Change it with Try another image or My photo, or wait and press Make Video again.` : failed ? `Video ready, but voice failed for ${failed} scene(s).` : "Video ready.");
         ac.close();
       };
       recorder.start();
@@ -1080,6 +1107,7 @@ export default function App() {
   const [mode, setMode] = useState<Mode>("create");
   const [loading, setLoading] = useState<string | null>(null);
   const [stage, setStage] = useState("");
+  const [step, setStep] = useState(0);
   const scriptPart = React.useRef<{ key: string; script: any } | null>(null);
   const mediaPart = React.useRef<{ script: any; list: any[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1112,6 +1140,7 @@ export default function App() {
     if (!topic.trim()) return;
     setError(null);
     setStage("script");
+    setStep(0);
     setLoading("Writing script (Wikipedia → Web Search)...");
     setMediaData(null);
     setEditPlan(null);
@@ -1149,6 +1178,7 @@ export default function App() {
         list.push(...data.media);
         mediaPart.current = { script: scriptData, list: [...list] };
         setMediaData([...list] as SceneMediaResult[]);
+        setStep(1);
       }
       mediaPart.current = null;
     } catch (e: any) {
@@ -1175,6 +1205,40 @@ export default function App() {
           return [{ id: s.id, file: m.url, isImage: true, start: 0, duration: s.duration, caption: s.dialogue, explanation: `While the voice says “${s.dialogue}”, the screen shows: ${s.visualHint}.` }];
         }),
       };
+      try {
+        setLoading("AI editor is studying your topic and choosing edits...");
+        const all: any[] = (scriptData as any).scenes;
+        let concept = "";
+        for (let n = 0; n < plan.scenes.length; n += 12) {
+          const part = plan.scenes.slice(n, n + 12);
+          const data = await call("auto-edit", {
+            topic: topic.trim(),
+            style: (scriptData as any).style,
+            concept,
+            scenes: part.map((s: any) => ({ id: s.id, dialogue: s.caption, picture: all.find((x) => x.id === s.id)?.visualHint })),
+          }, 2);
+          if (!concept) {
+            concept = data.concept;
+            plan = { ...plan, ...data.video, ducking: "on", overview: data.concept };
+          }
+          plan.scenes = plan.scenes.map((s: any) => {
+            const choice = data.scenes.find((x: any) => x.id === String(s.id));
+            if (!choice || !part.some((x: any) => x.id === s.id)) return s;
+            const used = Object.entries(choice.edits).filter(([, v]) => v !== "none" && v !== "normal").map(([k, v]) => `${k}: ${v}`);
+            if (choice.sticker !== "none") used.push(`sticker: ${choice.sticker}`);
+            if (choice.title) used.push(`title: ${choice.title}`);
+            return {
+              ...s,
+              ...choice.edits,
+              sticker: choice.sticker,
+              titles: choice.title ? [{ text: choice.title, place: "top", size: 64, font: plan.captionFont ?? "bold display", color: "white", animIn: "pop", animOut: "fade" }] : [],
+              explanation: `${choice.reason} (${used.join(", ")})`,
+            };
+          });
+        }
+      } catch {
+        setError("The AI editor was busy, so this is a simple plan. Press Build Final Edit Plan again for smart edits.");
+      }
       if (/edit|style|transition|caption|subtitle|title|font|filter|zoom|fade|slide|music|sticker|speed|colou?r/i.test(topic)) {
         setLoading("Applying your editing style...");
         try {
@@ -1186,6 +1250,7 @@ export default function App() {
         }
       }
       setEditPlan(plan);
+      setStep(2);
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -1310,7 +1375,7 @@ export default function App() {
       <div style={{ maxWidth: 820, margin: "0 auto" }}>
         <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
           <div>
-            <style>{FONT_CSS + "@keyframes spin { to { transform: rotate(360deg) } } h2 { color: #a5b4fc } button:disabled { opacity: 0.5 }"}</style>
+            <style>{FONT_CSS + "@keyframes spin { to { transform: rotate(360deg) } } @keyframes slidein { from { opacity: 0; transform: translateX(40px) } to { opacity: 1; transform: none } } h2 { color: #a5b4fc } button:disabled { opacity: 0.5 }"}</style>
             <h1 style={{ margin: 0, fontSize: 28, background: "linear-gradient(90deg, #22d3ee, #a855f7, #ec4899)", WebkitBackgroundClip: "text", color: "transparent" }}>AmiGo</h1>
             <p style={{ margin: "4px 0 0", fontSize: 13, color: "#a1a1aa" }}>
               AI Video Studio · Connected to <code style={{ color: "#d4d4d8" }}>studio-flow</code>
@@ -1348,7 +1413,17 @@ export default function App() {
 
         {mode === "create" && (
           <div>
-            <div style={cardStyle}>
+            <div style={{ display: "flex", gap: 6, position: "sticky", top: 0, zIndex: 20, padding: "8px 0", background: "#0f0e1f" }}>
+              {["1. Script", "2. Pictures", "3. Edit & Video"].map((label, n) => {
+                const ready = n === 0 || (n === 1 ? !!mediaData : !!editPlan);
+                return (
+                  <button key={label} disabled={!ready} onClick={() => setStep(n)} style={{ flex: 1, padding: "12px 6px", borderRadius: 10, fontWeight: 700, cursor: ready ? "pointer" : "default", border: "1px solid #4f46e5", background: step === n ? "linear-gradient(90deg, #6366f1, #a855f7)" : "#15162b", color: "#fff" }}>
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+            <div style={{ ...cardStyle, display: step === 0 ? "block" : "none", animation: "slidein 0.35s ease" }}>
               <h2 style={{ margin: "0 0 12px", fontSize: 15 }}>Step 1: Describe Your Video</h2>
               <input
                 style={{ ...inputStyle, marginBottom: 12 }}
@@ -1395,7 +1470,7 @@ export default function App() {
             </div>
 
             {scriptData && (
-              <div style={cardStyle}>
+              <div style={{ ...cardStyle, display: step === 0 ? "block" : "none", animation: "slidein 0.35s ease" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
                   <h2 style={{ margin: 0, fontSize: 15 }}>AI 1 Script: {scriptData.title}</h2>
                   <span style={{ fontSize: 11, color: "#a1a1aa" }}>Source: {scriptData.researchSource}</span>
@@ -1420,7 +1495,8 @@ export default function App() {
             )}
 
             {mediaData && (
-              <div style={cardStyle}>
+              <div style={{ ...cardStyle, display: step === 1 ? "block" : "none", animation: "slidein 0.35s ease" }}>
+                {note("media")}
                 <h2 style={{ margin: "0 0 12px", fontSize: 15 }}>AI 2 Grabbed Media</h2>
                 <div style={{ display: "grid", gap: 10, marginBottom: 14 }}>
                   {mediaData.map((item) => (
@@ -1448,7 +1524,7 @@ export default function App() {
             )}
 
             {editPlan && (
-              <div style={cardStyle}>
+              <div style={{ ...cardStyle, display: step === 2 ? "block" : "none", animation: "slidein 0.35s ease" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
                   <h2 style={{ margin: 0, fontSize: 15 }}>AI 3 Edit Plan Ready</h2>
                   <button style={secondaryBtn} onClick={() => setMode("edit")}>
