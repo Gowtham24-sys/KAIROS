@@ -6,6 +6,7 @@ import { runMediaGrabber, SceneMediaResult } from "./media";
 type Mode = "create" | "edit" | "develop";
 
 async function makeMusic(mood: string): Promise<AudioBuffer> {
+  const beat = /drum|epic|lofi/.test(mood);
   const length = 16;
   const oc = new OfflineAudioContext(2, 44100 * length, 44100);
   const sad = /dark|sad|horror|scary|eerie|tense|mysterious/i.test(mood);
@@ -29,6 +30,14 @@ async function makeMusic(mood: string): Promise<AudioBuffer> {
     note(c[0] / 2, i * 4, 4, 0.18, "triangle");
     for (let k = 0; k < 8; k++) note(c[k % 3] * 2, i * 4 + k * 0.5, 0.45, 0.07, "triangle");
   });
+  if (beat) {
+    const step = /epic/.test(mood) ? 0.375 : /lofi/.test(mood) ? 0.75 : 0.5;
+    for (let t = 0; t < length; t += step) {
+      note(60, t, 0.2, 0.7, "sine");
+      note(180, t + step / 2, 0.08, 0.25, "square");
+      note(6000, t + step / 4, 0.03, 0.05, "square");
+    }
+  }
   return oc.startRendering();
 }
 
@@ -577,6 +586,200 @@ function drawScene(ctx: CanvasRenderingContext2D, W: number, H: number, img: any
   ctx.restore();
 }
 
+const VOICES = ["anushka", "manisha", "vidya", "arya", "abhilash", "karun", "hitesh"];
+const MUSIC = ["auto", "calm", "happy", "sad", "epic", "drum beat", "lofi", "none"];
+const SOUNDS = ["none", "whoosh", "pop", "ding", "boom", "click", "riser", "applause", "drum roll", "beep"];
+
+function playSound(ac: AudioContext, out: AudioNode, name: string, volume: number) {
+  if (!name || name === "none") return;
+  const now = ac.currentTime;
+  const hit = (start: number, length: number, peak: number, from: number, to: number, type: OscillatorType | "noise") => {
+    const g = ac.createGain();
+    g.gain.setValueAtTime(0.0001, now + start);
+    g.gain.exponentialRampToValueAtTime(peak * volume + 0.0001, now + start + Math.min(0.05, length / 3));
+    g.gain.exponentialRampToValueAtTime(0.0001, now + start + length);
+    g.connect(out);
+    let source: AudioScheduledSourceNode;
+    if (type === "noise") {
+      const buffer = ac.createBuffer(1, Math.ceil(ac.sampleRate * length), ac.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+      const noise = ac.createBufferSource();
+      noise.buffer = buffer;
+      const filter = ac.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.setValueAtTime(from, now + start);
+      filter.frequency.exponentialRampToValueAtTime(to, now + start + length);
+      noise.connect(filter).connect(g);
+      source = noise;
+    } else {
+      const o = ac.createOscillator();
+      o.type = type;
+      o.frequency.setValueAtTime(from, now + start);
+      o.frequency.exponentialRampToValueAtTime(to, now + start + length);
+      o.connect(g);
+      source = o;
+    }
+    source.start(now + start);
+    source.stop(now + start + length);
+  };
+  if (name === "whoosh") hit(0, 0.6, 0.8, 300, 4000, "noise");
+  if (name === "pop") hit(0, 0.12, 0.8, 600, 120, "sine");
+  if (name === "ding") hit(0, 1, 0.5, 1320, 1318, "sine");
+  if (name === "boom") hit(0, 0.9, 1, 120, 30, "sine");
+  if (name === "click") hit(0, 0.05, 0.7, 2000, 1500, "square");
+  if (name === "riser") hit(0, 1.5, 0.4, 100, 1500, "sawtooth");
+  if (name === "beep") hit(0, 0.25, 0.4, 880, 880, "square");
+  if (name === "applause") for (let i = 0; i < 60; i++) hit(Math.random() * 1.5, 0.08, 0.5, 1500, 1200, "noise");
+  if (name === "drum roll") for (let i = 0; i < 24; i++) hit(i * 0.05, 0.08, 0.3 + i / 40, 200, 150, "noise");
+}
+
+function mediaElement(src: string, video: boolean): Promise<any> {
+  return new Promise((ok) => {
+    const el: any = document.createElement(video ? "video" : "img");
+    el.crossOrigin = "anonymous";
+    el.onerror = () => ok(null);
+    if (video) {
+      el.muted = true;
+      el.loop = true;
+      el.playsInline = true;
+      el.onloadeddata = () => {
+        el.play();
+        ok(el);
+      };
+    } else el.onload = () => ok(el);
+    el.src = src;
+  });
+}
+
+function drawLayer(ctx: CanvasRenderingContext2D, W: number, H: number, layer: any, el: any, passed: number) {
+  const anim = layer.anim ?? "none";
+  const t = Math.min(1, passed / 500);
+  const size = ((layer.size ?? 25) / 100) * W;
+  let x = ((layer.x ?? 50) / 100) * W;
+  let y = ((layer.y ?? 50) / 100) * H;
+  if (anim === "slide") x -= (1 - t) * W;
+  if (anim === "bounce") y -= Math.abs(Math.sin(passed / 250)) * 40;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate((((layer.rotate ?? 0) + (anim === "spin" ? passed / 10 : 0)) * Math.PI) / 180);
+  const k = anim === "pop" ? t : anim === "pulse" ? 1 + 0.1 * Math.sin(passed / 200) : 1;
+  ctx.scale(k, k);
+  ctx.globalAlpha = (layer.opacity ?? 1) * (anim === "fade" ? t : 1);
+  let w = size;
+  let h = size;
+  if (layer.type === "emoji" || layer.type === "text") {
+    ctx.font = `700 ${layer.type === "emoji" ? size : size / 4}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = layer.color ?? "#fff";
+    if (layer.border && layer.border !== "none") {
+      ctx.strokeStyle = layer.border;
+      ctx.lineWidth = 6;
+      ctx.strokeText(layer.content, 0, 0);
+    }
+    ctx.fillText(layer.content, 0, 0);
+  } else if (el) {
+    h = (w * (el.videoHeight || el.height)) / (el.videoWidth || el.width);
+    if (layer.shape === "circle") h = w;
+    ctx.beginPath();
+    if (layer.shape === "circle") ctx.arc(0, 0, w / 2, 0, Math.PI * 2);
+    else if (layer.shape === "rounded") ctx.roundRect(-w / 2, -h / 2, w, h, w * 0.1);
+    else ctx.rect(-w / 2, -h / 2, w, h);
+    ctx.save();
+    ctx.clip();
+    ctx.drawImage(el, -w / 2, -h / 2, w, h);
+    ctx.restore();
+    if (layer.border && layer.border !== "none") {
+      ctx.strokeStyle = layer.border;
+      ctx.lineWidth = 8;
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function ExtraControls({ plan, scene, look, lookScene }: { plan: any; scene: any; look: (v: any) => void; lookScene: (v: any) => void }) {
+  const [whole, setWhole] = useState(false);
+  const [text, setText] = useState("");
+  const [draft, setDraft] = useState<any>({ x: 50, y: 30, size: 25, opacity: 1, rotate: 0, shape: "none", border: "none", anim: "none", color: "#ffffff" });
+  const box: React.CSSProperties = { padding: 8, borderRadius: 8, background: "#23264a", color: "#e0e7ff", border: "1px solid #4f46e5" };
+  const row: React.CSSProperties = { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 10, fontSize: 12 };
+  const pick = (label: string, value: any, options: string[], change: (v: string) => void) => (
+    <label>
+      {label}{" "}
+      <select style={box} value={value} onChange={(e) => change(e.target.value)}>
+        {options.map((o) => (
+          <option key={o} value={o}>{o}</option>
+        ))}
+      </select>
+    </label>
+  );
+  const range = (label: string, value: number, min: number, max: number, step: number, change: (v: number) => void) => (
+    <label>
+      {label} <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => change(Number(e.target.value))} />
+    </label>
+  );
+  const add = (layer: any) => {
+    const item = { ...draft, ...layer };
+    if (whole) look({ layers: [...(plan.layers ?? []), item] });
+    else lookScene({ layers: [...(scene.layers ?? []), item] });
+  };
+  const upload = (file?: File) => file && add({ type: file.type.startsWith("video/") ? "video" : "image", content: file.name, src: URL.createObjectURL(file) });
+  const list = (layers: any[], update: (next: any[]) => void) =>
+    layers.map((l, i) => (
+      <div key={i} style={row}>
+        {l.content}
+        {range("X", l.x ?? 50, 0, 100, 1, (v) => update(layers.map((o, n) => (n === i ? { ...o, x: v } : o))))}
+        {range("Y", l.y ?? 50, 0, 100, 1, (v) => update(layers.map((o, n) => (n === i ? { ...o, y: v } : o))))}
+        {range("Size", l.size ?? 25, 5, 100, 1, (v) => update(layers.map((o, n) => (n === i ? { ...o, size: v } : o))))}
+        <button style={box} onClick={() => update(layers.filter((_, n) => n !== i))}>Remove</button>
+      </div>
+    ));
+
+  return (
+    <div>
+      <div style={row}>
+        <b>Layers:</b>
+        <label><input type="checkbox" checked={whole} onChange={(e) => setWhole(e.target.checked)} /> on every scene (logo / watermark)</label>
+        <label>Picture, logo or video <input type="file" accept="image/*,video/*" onChange={(e) => upload(e.target.files?.[0])} /></label>
+        <input style={box} placeholder="Emoji or watermark text" value={text} onChange={(e) => setText(e.target.value)} />
+        <button style={box} onClick={() => text && add({ type: /\p{Extended_Pictographic}/u.test(text) ? "emoji" : "text", content: text })}>Add</button>
+      </div>
+      <div style={row}>
+        {range("X", draft.x, 0, 100, 1, (v) => setDraft({ ...draft, x: v }))}
+        {range("Y", draft.y, 0, 100, 1, (v) => setDraft({ ...draft, y: v }))}
+        {range("Size", draft.size, 5, 100, 1, (v) => setDraft({ ...draft, size: v }))}
+        {range("Opacity", draft.opacity, 0.1, 1, 0.05, (v) => setDraft({ ...draft, opacity: v }))}
+        {range("Rotate", draft.rotate, -180, 180, 5, (v) => setDraft({ ...draft, rotate: v }))}
+        {pick("Shape", draft.shape, ["none", "rounded", "circle"], (v) => setDraft({ ...draft, shape: v }))}
+        {pick("Border", draft.border, ["none", "white", "black", "yellow", "red", "cyan"], (v) => setDraft({ ...draft, border: v }))}
+        {pick("Animation", draft.anim, ["none", "fade", "pop", "slide", "spin", "pulse", "bounce"], (v) => setDraft({ ...draft, anim: v }))}
+        <label>Text color <input type="color" value={draft.color} onChange={(e) => setDraft({ ...draft, color: e.target.value })} /></label>
+      </div>
+      {list(plan.layers ?? [], (layers) => look({ layers }))}
+      {list(scene.layers ?? [], (layers) => lookScene({ layers }))}
+      <div style={row}>
+        <b>Audio (video):</b>
+        {pick("Voice", plan.voiceName ?? "anushka", VOICES, (v) => look({ voiceName: v }))}
+        {range("Voice speed", plan.voiceSpeed ?? 1, 0.7, 1.5, 0.05, (v) => look({ voiceSpeed: v }))}
+        {pick("Music", plan.musicStyle ?? "auto", MUSIC, (v) => look({ musicStyle: v }))}
+        {range("Fade in", plan.fadeIn ?? 1.5, 0, 5, 0.5, (v) => look({ fadeIn: v }))}
+        {range("Fade out", plan.fadeOut ?? 1.5, 0, 5, 0.5, (v) => look({ fadeOut: v }))}
+        {pick("Lower music under voice", plan.ducking ?? "off", ["off", "on"], (v) => look({ ducking: v }))}
+      </div>
+      <div style={row}>
+        <b>Audio (this scene):</b>
+        {range("Voice volume", scene.sceneVoice ?? 1, 0, 2, 0.1, (v) => lookScene({ sceneVoice: v }))}
+        {range("Music volume", scene.sceneMusic ?? 1, 0, 2, 0.1, (v) => lookScene({ sceneMusic: v }))}
+        {pick("Sound", scene.sound ?? "none", SOUNDS, (v) => lookScene({ sound: v }))}
+        {pick("Second sound", scene.sound2 ?? "none", SOUNDS, (v) => lookScene({ sound2: v }))}
+        {range("Sound volume", scene.soundVolume ?? 1, 0, 2, 0.1, (v) => lookScene({ soundVolume: v }))}
+      </div>
+    </div>
+  );
+}
+
 function Timeline({ plan, onChange }: { plan: any; onChange: (plan: any) => void }) {
   const [selected, setSelected] = useState(0);
   const [history, setHistory] = useState<any[]>([]);
@@ -668,6 +871,7 @@ function Timeline({ plan, onChange }: { plan: any; onChange: (plan: any) => void
         <label style={{ fontSize: 12 }}>My photo or video <input type="file" accept="image/*,video/*" onChange={(e) => own(e.target.files?.[0])} /></label>
       </div>
       <TextControls plan={plan} scene={scene} look={look} lookScene={lookScene} />
+      <ExtraControls plan={plan} scene={scene} look={look} lookScene={lookScene} />
       <LookControls plan={plan} scene={scene} lookScene={lookScene} lookAll={(v) => look({ ...v, scenes: scenes.map((x) => ({ ...x, ...v })) })} />
       <div style={row}>
         <b>Sound:</b>
@@ -722,7 +926,7 @@ function VideoMaker({ plan }: { plan: any }) {
         voices.push(...(await Promise.all(
         plan.scenes.slice(n, n + 3).map(async (s: any) => {
           try {
-            const { data } = await limit(supabase.functions.invoke("fall-back-flow", { body: { action: "voice", text: s.caption, speaker: "anushka" } }));
+            const { data } = await limit(supabase.functions.invoke("fall-back-flow", { body: { action: "voice", text: s.caption, speaker: plan.voiceName ?? "anushka" } }));
             return await limit(decode(data.voice.audio_base64));
           } catch {
             failed++;
@@ -748,18 +952,20 @@ function VideoMaker({ plan }: { plan: any }) {
       voiceGain.gain.value = plan.voiceVolume ?? 1;
       voiceGain.connect(out);
       const musicGain = ac.createGain();
+      const sceneMusic = ac.createGain();
       let bgm: AudioBufferSourceNode | null = null;
       let buffer: AudioBuffer | null = music ? await ac.decodeAudioData(await music.arrayBuffer()).catch(() => null) : null;
       if (!buffer) {
         setStatus("Making background music...");
-        buffer = await makeMusic(String(plan.overview ?? ""));
+        const style = plan.musicStyle ?? "auto";
+        buffer = style === "none" ? null : await makeMusic(style === "auto" ? String(plan.overview ?? "") : style === "sad" ? "sad" : style);
         setCredit("made in your browser");
       }
       if (buffer) {
         bgm = ac.createBufferSource();
         bgm.buffer = buffer;
         bgm.loop = true;
-        bgm.connect(musicGain).connect(out);
+        bgm.connect(musicGain).connect(sceneMusic).connect(out);
       }
       const canvas = ref.current!;
       const ctx = canvas.getContext("2d")!;
@@ -776,12 +982,14 @@ function VideoMaker({ plan }: { plan: any }) {
       const volume = plan.bgmVolume ?? 0.15;
       const total = lengths.reduce((x, y) => x + y, 0);
       const t0 = ac.currentTime;
-      if (plan.fade !== "off" && total > 3) {
-        musicGain.gain.setValueAtTime(0, t0);
-        musicGain.gain.linearRampToValueAtTime(volume, t0 + 1.5);
-        musicGain.gain.setValueAtTime(volume, t0 + total - 1.5);
+      const fadeIn = plan.fade === "off" ? 0 : Math.min(plan.fadeIn ?? 1.5, total / 2);
+      const fadeOut = plan.fade === "off" ? 0 : Math.min(plan.fadeOut ?? 1.5, total / 2);
+      musicGain.gain.setValueAtTime(fadeIn ? 0 : volume, t0);
+      if (fadeIn) musicGain.gain.linearRampToValueAtTime(volume, t0 + fadeIn);
+      if (fadeOut) {
+        musicGain.gain.setValueAtTime(volume, t0 + total - fadeOut);
         musicGain.gain.linearRampToValueAtTime(0, t0 + total);
-      } else musicGain.gain.value = volume;
+      }
       bgm?.start();
       const last = document.createElement("canvas");
       last.width = W;
@@ -797,8 +1005,10 @@ function VideoMaker({ plan }: { plan: any }) {
         if (voice && !plan.scenes[i].noVoice) {
           const src = ac.createBufferSource();
           src.buffer = voice;
-          src.playbackRate.value = rate;
-          src.connect(voiceGain);
+          src.playbackRate.value = rate * (plan.voiceSpeed ?? 1);
+          const own = ac.createGain();
+          own.gain.value = s.sceneVoice ?? 1;
+          src.connect(own).connect(voiceGain);
           src.start();
           if (plan.manual) {
             let span = lengths[i];
@@ -811,6 +1021,12 @@ function VideoMaker({ plan }: { plan: any }) {
           img.playbackRate = s.speed || 1;
           await img.play();
         }
+        playSound(ac, out, s.sound, s.soundVolume ?? 1);
+        playSound(ac, out, s.sound2, s.soundVolume ?? 1);
+        const duck = plan.ducking === "on" && voices[i] ? 0.35 : 1;
+        sceneMusic.gain.setTargetAtTime((s.sceneMusic ?? 1) * duck, ac.currentTime, 0.2);
+        const layers: any[] = [...(plan.layers ?? []), ...(s.layers ?? [])];
+        const elements = await Promise.all(layers.map((l) => (l.src ? mediaElement(l.src, l.type === "video") : null)));
         const start = performance.now();
         while (performance.now() - start < ms) {
           const passed = performance.now() - start;
@@ -822,6 +1038,7 @@ function VideoMaker({ plan }: { plan: any }) {
             ctx.fillStyle = "#fff";
             ctx.fillText(s.sticker, W * 0.78, H * 0.22);
           }
+          layers.forEach((l, n) => drawLayer(ctx, W, H, l, elements[n], passed));
           const caption = captionStyle(plan, s);
           if (caption.show) drawText(ctx, W, H, String(s.caption || ""), caption, passed, ms);
           for (const title of [...(plan.titles ?? []), ...(s.titles ?? [])]) {
@@ -987,11 +1204,29 @@ export default function App() {
         if (!previous) throw new Error("Nothing to undo.");
         setEditPlan(previous);
       } else {
-        const data = await call("edit-chat", { plan: editPlan, command: editCommand.trim() }, 1);
+        const text = editCommand.trim();
+        const extra = /layer|logo|watermark|emoji|picture|voice|music|sound|drum|beat|volume|fade (in|out)|mute|whoosh|pop|ding|boom|click|riser|applause|beep|duck/i.test(text);
+        let plan: any = editPlan;
+        let failure = "";
+        let cannot = "";
+        let extraDone = 0;
+        try {
+          const data = await call("edit-chat", { plan, command: text }, 1);
+          plan = data.plan;
+          cannot = data.cannot;
+        } catch (e: any) {
+          failure = e.message;
+        }
+        if (extra) {
+          const data = await call("edit-extra", { plan, command: text }, 2);
+          plan = data.plan;
+          extraDone = data.done;
+        }
+        if (failure && !extraDone) throw new Error(failure);
         chatHistory.current.push(editPlan);
-        setEditPlan(data.plan);
-        if (data.plan.aspectRatio !== (editPlan as any).aspectRatio) setAspectRatio(data.plan.aspectRatio);
-        if (data.cannot) setError(`Done, but I could not do this: ${data.cannot}`);
+        setEditPlan(plan);
+        if (plan.aspectRatio !== (editPlan as any).aspectRatio) setAspectRatio(plan.aspectRatio);
+        if (cannot && !extraDone) setError(`Done, but I could not do this: ${cannot}`);
       }
       setEditCommand("");
     } catch (e: any) {
