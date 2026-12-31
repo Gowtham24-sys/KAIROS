@@ -52,6 +52,8 @@ async function call(name: string, body: any, tries = 3): Promise<any> {
   throw new Error(message);
 }
 
+const wantedType = (format: string) => (format === "mp4" && MediaRecorder.isTypeSupported("video/mp4") ? "mp4" : "webm");
+
 function SceneImage({ item, scene, style, onChange }: { item: any; scene: any; style: string; onChange: (matches: any[]) => void }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -404,7 +406,8 @@ function LookControls({ plan, scene, lookScene, lookAll }: { plan: any; scene: a
 // draws one frame of a scene: transition, movement, colour and effects
 function drawScene(ctx: CanvasRenderingContext2D, W: number, H: number, img: any, last: HTMLCanvasElement, plan: any, s: any, index: number, passed: number, ms: number) {
   const get = (k: string) => s[k] ?? plan[k] ?? LOOK_DEFAULTS[k];
-  const raw = Math.min(1, passed / ms);
+  const moving = s.freezeAt > 0 ? Math.min(passed, s.freezeAt * 1000) : passed;
+  const raw = Math.min(1, moving / (s.freezeAt > 0 ? Math.min(ms, s.freezeAt * 1000) : ms));
   const easing = get("easing");
   const p = easing === "smooth" ? raw * raw * (3 - 2 * raw) : easing === "ease in" ? raw * raw : easing === "ease out" ? raw * (2 - raw) : raw;
   const full: string = get("transition");
@@ -429,8 +432,14 @@ function drawScene(ctx: CanvasRenderingContext2D, W: number, H: number, img: any
   const bounce = motion === "bounce" ? -Math.abs(Math.sin(passed / 250)) * 40 : motion === "float" ? wave * 25 : 0;
   const turn = get("rotate") + (motion === "swing" ? wave * 6 : motion === "spin slowly" ? p * 20 : 0);
 
-  const iw = img.videoWidth || img.width;
-  const ih = img.videoHeight || img.height;
+  const fullW = img.videoWidth || img.width;
+  const fullH = img.videoHeight || img.height;
+  const sx = (fullW * (s.cropLeft ?? 0)) / 100;
+  const sy = (fullH * (s.cropTop ?? 0)) / 100;
+  const iw = Math.max(1, fullW - sx - (fullW * (s.cropRight ?? 0)) / 100);
+  const ih = Math.max(1, fullH - sy - (fullH * (s.cropBottom ?? 0)) / 100);
+  const between = (from: any, to: any, rest: number) => (from ?? rest) + ((to ?? rest) - (from ?? rest)) * p;
+  zoom *= between(s.keyZoomFrom, s.keyZoomTo, 1);
   const scale = (get("fit") === "fit" ? Math.min(W / iw, H / ih) : Math.max(W / iw, H / ih)) * zoom;
   const w = iw * scale;
   const h = ih * scale;
@@ -468,11 +477,12 @@ function drawScene(ctx: CanvasRenderingContext2D, W: number, H: number, img: any
   }
   if ((get("fit") === "fit" || turn) && t >= 1) ctx.fillRect(0, 0, W, H);
   const shake = has("shake") ? 14 * k : 0;
+  ctx.translate((between(s.keyXFrom, s.keyXTo, 0) / 100) * W, (between(s.keyYFrom, s.keyYTo, 0) / 100) * H);
   ctx.translate(W / 2 + panX * (w - W) + (get("positionX") / 100) * W + (Math.random() - 0.5) * shake, H / 2 + panY * (h - H) + (get("positionY") / 100) * H + bounce + (Math.random() - 0.5) * shake);
-  ctx.rotate((turn * Math.PI) / 180);
+  ctx.rotate(((turn + between(s.keyRotateFrom, s.keyRotateTo, 0)) * Math.PI) / 180);
   ctx.scale(get("flip") === "horizontal" ? -1 : 1, get("flip") === "vertical" ? -1 : 1);
   ctx.filter = `${preset[get("filter")] ?? ""} brightness(${get("brightness")}) contrast(${get("contrast")}) saturate(${get("saturation")}) sepia(${get("warmth")}) hue-rotate(${get("hue")}deg) blur(${soft}px)`;
-  ctx.drawImage(img, -w / 2, -h / 2, w, h);
+  ctx.drawImage(img, sx, sy, iw, ih, -w / 2, -h / 2, w, h);
   ctx.restore();
 
   ctx.save();
@@ -688,6 +698,7 @@ function drawLayer(ctx: CanvasRenderingContext2D, W: number, H: number, layer: a
   const k = anim === "pop" ? t : anim === "pulse" ? 1 + 0.1 * Math.sin(passed / 200) : 1;
   ctx.scale(k, k);
   ctx.globalAlpha = (layer.opacity ?? 1) * (anim === "fade" ? t : 1);
+  if (layer.blend && layer.blend !== "normal") ctx.globalCompositeOperation = layer.blend;
   let w = size;
   let h = size;
   if (layer.type === "emoji" || layer.type === "text") {
@@ -710,7 +721,7 @@ function drawLayer(ctx: CanvasRenderingContext2D, W: number, H: number, layer: a
     else ctx.rect(-w / 2, -h / 2, w, h);
     ctx.save();
     ctx.clip();
-    ctx.drawImage(el, -w / 2, -h / 2, w, h);
+    ctx.drawImage(layer.chroma && layer.chroma !== "none" ? removeScreen(el, layer.chroma) : el, -w / 2, -h / 2, w, h);
     ctx.restore();
     if (layer.border && layer.border !== "none") {
       ctx.strokeStyle = layer.border;
@@ -800,6 +811,134 @@ function ExtraControls({ plan, scene, look, lookScene }: { plan: any; scene: any
       </div>
     </div>
   );
+}
+
+// export sizes: [width, height] at 720p
+const SHAPES: Record<string, [number, number]> = { "9:16": [720, 1280], "16:9": [1280, 720], "1:1": [720, 720], "4:5": [720, 900] };
+
+function OutputControls({ plan, scene, look, lookScene }: { plan: any; scene: any; look: (v: any) => void; lookScene: (v: any) => void }) {
+  const box: React.CSSProperties = { padding: 8, borderRadius: 8, background: "#23264a", color: "#e0e7ff", border: "1px solid #4f46e5" };
+  const row: React.CSSProperties = { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 10, fontSize: 12 };
+  const pick = (label: string, value: any, options: any[], change: (v: string) => void) => (
+    <label>
+      {label}{" "}
+      <select style={box} value={value} onChange={(e) => change(e.target.value)}>
+        {options.map((o) => (
+          <option key={o} value={o}>{o}</option>
+        ))}
+      </select>
+    </label>
+  );
+  const number = (label: string, key: string) => (
+    <label>
+      {label} <input type="number" min={0} step={0.5} style={{ ...box, width: 70 }} value={scene[key] ?? 0} onChange={(e) => lookScene({ [key]: Number(e.target.value) })} />
+    </label>
+  );
+  return (
+    <div>
+      {scene.isVideo && (
+        <div style={row}>
+          <b>Video clip:</b>
+          {number("Start at (s)", "clipStart")}
+          {number("End at (s, 0 = full)", "clipEnd")}
+          {pick("Speed", scene.clipSpeed ?? 1, [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4], (v) => lookScene({ clipSpeed: Number(v) }))}
+          {pick("Clip sound", scene.clipSound ?? "off", ["off", "on"], (v) => lookScene({ clipSound: v }))}
+          {pick("Clip volume", scene.clipVolume ?? 1, [0.25, 0.5, 1, 1.5, 2], (v) => lookScene({ clipVolume: Number(v) }))}
+          {pick("Repeat", scene.clipLoop ?? "on", ["on", "off"], (v) => lookScene({ clipLoop: v }))}
+        </div>
+      )}
+      <div style={row}>
+        <b>Export:</b>
+        {pick("Shape", plan.aspectRatio ?? "9:16", Object.keys(SHAPES), (v) => look({ aspectRatio: v }))}
+        {pick("Size", plan.resolution ?? "720p", ["480p", "720p", "1080p"], (v) => look({ resolution: v }))}
+        {pick("Frames per second", plan.fps ?? 30, [24, 30, 60], (v) => look({ fps: Number(v) }))}
+        {pick("Quality", plan.quality ?? "medium", ["low", "medium", "high"], (v) => look({ quality: v }))}
+        {pick("Format", plan.format ?? "webm", ["webm", "mp4"], (v) => look({ format: v }))}
+        <label>
+          File name <input style={{ ...box, width: 130 }} value={plan.fileName ?? "amigo-video"} onChange={(e) => look({ fileName: e.target.value })} />
+        </label>
+      </div>
+    </div>
+  );
+}
+
+function MoreControls({ plan, scene, look, lookScene }: { plan: any; scene: any; look: (v: any) => void; lookScene: (v: any) => void }) {
+  const box: React.CSSProperties = { padding: 8, borderRadius: 8, background: "#23264a", color: "#e0e7ff", border: "1px solid #4f46e5" };
+  const row: React.CSSProperties = { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 10, fontSize: 12 };
+  const range = (label: string, key: string, min: number, max: number, step: number, fallback: number) => (
+    <label>
+      {label} <input type="range" min={min} max={max} step={step} value={scene[key] ?? fallback} onChange={(e) => lookScene({ [key]: Number(e.target.value) })} /> {scene[key] ?? fallback}
+    </label>
+  );
+  const pick = (label: string, value: any, options: any[], change: (v: string) => void) => (
+    <label>
+      {label}{" "}
+      <select style={box} value={value} onChange={(e) => change(e.target.value)}>
+        {options.map((o) => (
+          <option key={o} value={o}>{o}</option>
+        ))}
+      </select>
+    </label>
+  );
+  const layers = (key: string, value: string) => {
+    lookScene({ layers: (scene.layers ?? []).map((l: any) => ({ ...l, [key]: value })) });
+  };
+  const duplicate = () => {
+    const i = plan.scenes.indexOf(scene);
+    const copy = { ...scene, id: `${scene.id}-${Date.now()}` };
+    look({ manual: true, scenes: [...plan.scenes.slice(0, i + 1), copy, ...plan.scenes.slice(i + 1)] });
+  };
+  return (
+    <div>
+      <div style={row}>
+        <b>Crop %:</b>
+        {range("Left", "cropLeft", 0, 40, 1, 0)}
+        {range("Right", "cropRight", 0, 40, 1, 0)}
+        {range("Top", "cropTop", 0, 40, 1, 0)}
+        {range("Bottom", "cropBottom", 0, 40, 1, 0)}
+      </div>
+      <div style={row}>
+        <b>Keyframes (start → end):</b>
+        {range("Zoom from", "keyZoomFrom", 0.5, 3, 0.05, 1)}
+        {range("to", "keyZoomTo", 0.5, 3, 0.05, 1)}
+        {range("X from", "keyXFrom", -50, 50, 1, 0)}
+        {range("to", "keyXTo", -50, 50, 1, 0)}
+        {range("Y from", "keyYFrom", -50, 50, 1, 0)}
+        {range("to", "keyYTo", -50, 50, 1, 0)}
+        {range("Rotate from", "keyRotateFrom", -180, 180, 5, 0)}
+        {range("to", "keyRotateTo", -180, 180, 5, 0)}
+      </div>
+      <div style={row}>
+        <b>More:</b>
+        {range("Freeze movement after (s, 0 = never)", "freezeAt", 0, 10, 0.5, 0)}
+        {pick("Split screen", scene.split ?? "none", ["none", "top-bottom", "left-right"], (v) => lookScene({ split: v }))}
+        {pick("Second picture from scene", scene.splitWith ?? 1, plan.scenes.map((_: any, i: number) => i + 1), (v) => lookScene({ splitWith: Number(v) }))}
+        {pick("Layer green screen", scene.layers?.[0]?.chroma ?? "none", ["none", "green", "blue"], (v) => layers("chroma", v))}
+        {pick("Layer blend", scene.layers?.[0]?.blend ?? "normal", ["normal", "multiply", "screen", "overlay"], (v) => layers("blend", v))}
+        <button style={box} onClick={duplicate}>Duplicate scene</button>
+      </div>
+    </div>
+  );
+}
+
+// removes a green or blue background from a picture or video frame
+const keyCanvas = document.createElement("canvas");
+function removeScreen(el: any, colour: string) {
+  const w = 480;
+  const h = Math.round((w * (el.videoHeight || el.height)) / (el.videoWidth || el.width));
+  keyCanvas.width = w;
+  keyCanvas.height = h;
+  const c = keyCanvas.getContext("2d", { willReadFrequently: true })!;
+  c.drawImage(el, 0, 0, w, h);
+  const image = c.getImageData(0, 0, w, h);
+  const d = image.data;
+  const main = colour === "blue" ? 2 : 1;
+  for (let i = 0; i < d.length; i += 4) {
+    const others = Math.max(d[i + (main === 1 ? 0 : 1)], d[i + (main === 1 ? 2 : 0)]);
+    if (d[i + main] > 80 && d[i + main] > others * 1.35) d[i + 3] = 0;
+  }
+  c.putImageData(image, 0, 0);
+  return keyCanvas;
 }
 
 function Timeline({ plan, onChange }: { plan: any; onChange: (plan: any) => void }) {
@@ -893,6 +1032,8 @@ function Timeline({ plan, onChange }: { plan: any; onChange: (plan: any) => void
         <label style={{ fontSize: 12 }}>My photo or video <input type="file" accept="image/*,video/*" onChange={(e) => own(e.target.files?.[0])} /></label>
       </div>
       <TextControls plan={plan} scene={scene} look={look} lookScene={lookScene} />
+      <MoreControls plan={plan} scene={scene} look={look} lookScene={lookScene} />
+      <OutputControls plan={plan} scene={scene} look={look} lookScene={lookScene} />
       <ExtraControls plan={plan} scene={scene} look={look} lookScene={lookScene} />
       <LookControls plan={plan} scene={scene} lookScene={lookScene} lookAll={(v) => look({ ...v, scenes: scenes.map((x) => ({ ...x, ...v })) })} />
       <div style={row}>
@@ -912,9 +1053,10 @@ function VideoMaker({ plan }: { plan: any }) {
   const [music, setMusic] = useState<File | null>(null);
   const [tap, setTap] = useState<null | (() => void)>(null);
   const [credit, setCredit] = useState("");
-  const wide = plan.aspectRatio === "16:9";
-  const W = wide ? 1280 : 720;
-  const H = wide ? 720 : 1280;
+  const [W, H] = SHAPES[plan.aspectRatio] ?? SHAPES["9:16"];
+  const wide = W > H;
+  const [cover, setCover] = useState("");
+  const [type, setType] = useState("webm");
 
   async function make() {
     const ac = new AudioContext();
@@ -1007,13 +1149,26 @@ function VideoMaker({ plan }: { plan: any }) {
       }
       const silent = ac.state !== "running";
       const canvas = ref.current!;
+      // effects are drawn at 720p, then copied to the export size
+      const zoomOut = ({ "480p": 2 / 3, "720p": 1, "1080p": 1.5 } as any)[plan.resolution] ?? 1;
+      const output = document.createElement("canvas");
+      output.width = Math.round(W * zoomOut);
+      output.height = Math.round(H * zoomOut);
+      const outputCtx = output.getContext("2d")!;
+      outputCtx.drawImage(canvas, 0, 0, output.width, output.height);
+      setType(wantedType(plan.format));
+      setCover("");
+      let coverTaken = false;
       const ctx = canvas.getContext("2d")!;
-      const stream = new MediaStream([...canvas.captureStream(30).getVideoTracks(), ...(silent ? [] : out.stream.getAudioTracks())]);
-      const recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
+      const stream = new MediaStream([...output.captureStream(plan.fps ?? 30).getVideoTracks(), ...(silent ? [] : out.stream.getAudioTracks())]);
+      const wantMp4 = plan.format === "mp4" && MediaRecorder.isTypeSupported("video/mp4");
+      const mime = wantMp4 ? "video/mp4" : "video/webm";
+      const rates: any = { low: 2000000, medium: 5000000, high: 10000000 };
+      const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: rates[plan.quality] ?? rates.medium });
       const chunks: Blob[] = [];
       recorder.ondataavailable = (e) => chunks.push(e.data);
       recorder.onstop = () => {
-        setUrl(URL.createObjectURL(new Blob(chunks, { type: "video/webm" })));
+        setUrl(URL.createObjectURL(new Blob(chunks, { type: mime })));
         setStatus(silent ? "Video ready, but without sound: your laptop did not start audio. Check that a speaker or headphone is selected in Windows, then restart Firefox." : missing.length ? `Video ready, but the picture for scene ${missing.join(", ")} did not load. Change it with Try another image or My photo, or wait and press Make Video again.` : failed ? `Video ready, but voice failed for ${failed} scene(s).` : "Video ready.");
         ac.close();
       };
@@ -1033,6 +1188,10 @@ function VideoMaker({ plan }: { plan: any }) {
       const last = document.createElement("canvas");
       last.width = W;
       last.height = H;
+      // the picture without any text, used as the start of the next transition
+      const clean = document.createElement("canvas");
+      clean.width = W;
+      clean.height = H;
       setStatus("Recording... keep this tab open.");
       for (let i = 0; i < plan.scenes.length; i++) {
         const s = plan.scenes[i];
@@ -1053,10 +1212,18 @@ function VideoMaker({ plan }: { plan: any }) {
             src.stop(ac.currentTime + span);
           }
         }
+        let clipAudio: GainNode | null = null;
         if (s.isVideo) {
-          img.currentTime = 0;
-          img.playbackRate = s.speed || 1;
-          await img.play();
+          img.loop = (s.clipLoop ?? "on") === "on";
+          img.currentTime = Math.min(s.clipStart ?? 0, Math.max(0, (img.duration || 1) - 0.1));
+          img.playbackRate = s.clipSpeed ?? s.speed ?? 1;
+          if (s.clipSound === "on" && !silent) {
+            img.muted = false;
+            clipAudio = ac.createGain();
+            clipAudio.gain.value = s.clipVolume ?? 1;
+            ac.createMediaElementSource(img).connect(clipAudio).connect(out);
+          }
+          await img.play().catch(() => {});
         }
         playSound(ac, out, s.sound, s.soundVolume ?? 1);
         playSound(ac, out, s.sound2, s.soundVolume ?? 1);
@@ -1067,7 +1234,27 @@ function VideoMaker({ plan }: { plan: any }) {
         const start = performance.now();
         while (performance.now() - start < ms) {
           const passed = performance.now() - start;
+          if (s.isVideo && s.clipEnd > (s.clipStart ?? 0) && img.currentTime >= s.clipEnd) {
+            if (img.loop) img.currentTime = s.clipStart ?? 0;
+            else img.pause();
+          }
           drawScene(ctx, W, H, img, last, plan, s, i, passed, ms);
+          if (s.split && s.split !== "none") {
+            const other = images[(s.splitWith ?? 1) - 1] ?? img;
+            const [x, y, wide, high] = s.split === "left-right" ? [W / 2, 0, W / 2, H] : [0, H / 2, W, H / 2];
+            const fit = Math.max(wide / (other.videoWidth || other.width), high / (other.videoHeight || other.height));
+            const ow = (other.videoWidth || other.width) * fit;
+            const oh = (other.videoHeight || other.height) * fit;
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(x, y, wide, high);
+            ctx.clip();
+            ctx.drawImage(other, x + (wide - ow) / 2, y + (high - oh) / 2, ow, oh);
+            ctx.fillStyle = "#fff";
+            ctx.fillRect(x, y, s.split === "left-right" ? 4 : W, s.split === "left-right" ? H : 4);
+            ctx.restore();
+          }
+          clean.getContext("2d")!.drawImage(canvas, 0, 0);
           ctx.textAlign = "center";
           if (s.sticker && s.sticker !== "none") {
             ctx.font = "140px sans-serif";
@@ -1081,10 +1268,16 @@ function VideoMaker({ plan }: { plan: any }) {
           for (const title of [...(plan.titles ?? []), ...(s.titles ?? [])]) {
             drawText(ctx, W, H, title.text, { bold: "on", align: "center", outline: "black", shadow: "on", ...title }, passed, ms);
           }
+          outputCtx.drawImage(canvas, 0, 0, output.width, output.height);
+          if (!coverTaken && i === 0 && passed > Math.min(1000, ms / 2)) {
+            coverTaken = true;
+            setCover(output.toDataURL("image/png"));
+          }
           await new Promise(requestAnimationFrame);
         }
         if (s.isVideo) img.pause();
-        last.getContext("2d")!.drawImage(canvas, 0, 0);
+        clipAudio?.disconnect();
+        last.getContext("2d")!.drawImage(clean, 0, 0);
       }
       recorder.stop();
     } catch (e: any) {
@@ -1111,7 +1304,9 @@ function VideoMaker({ plan }: { plan: any }) {
       {url && (
         <>
           <video src={url} controls style={{ width: "100%", maxWidth: wide ? 480 : 270 }} />
-          <p><a href={url} download="amigo-video.webm" style={{ color: "#60a5fa" }}>Download video</a></p>
+          <p><a href={url} download={`${plan.fileName || "amigo-video"}.${type}`} style={{ color: "#60a5fa" }}>Download video ({type})</a></p>
+          {plan.format === "mp4" && type !== "mp4" && <p style={{ fontSize: 12, color: "#fbbf24" }}>This browser cannot record MP4, so the file is WebM. Try Chrome or Edge.</p>}
+          {cover && <p><a href={cover} download={`${plan.fileName || "amigo-video"}-cover.png`} style={{ color: "#60a5fa" }}>Download cover picture</a></p>}
         </>
       )}
     </div>
@@ -1285,13 +1480,13 @@ export default function App() {
         setEditPlan(previous);
       } else {
         const text = editCommand.trim();
-        const extra = /layer|logo|watermark|emoji|picture|voice|music|sound|drum|beat|volume|fade (in|out)|mute|whoosh|pop|ding|boom|click|riser|applause|beep|duck/i.test(text);
+        const extra = /crop|keyframe|freeze|split ?screen|green|chroma|blue screen|blend|duplicate|clip|trim|export|resolution|1080|720|480|fps|frames|quality|mp4|webm|square|4:5|1:1|file ?name|layer|logo|watermark|emoji|picture|voice|music|sound|drum|beat|volume|fade (in|out)|mute|whoosh|pop|ding|boom|click|riser|applause|beep|duck/i.test(text);
         let plan: any = editPlan;
         let failure = "";
         let cannot = "";
         let extraDone = 0;
         try {
-          const data = await call("edit-chat", { plan, command: text }, 1);
+          const data = await call("edit-chat", { plan, command: text.replace(/split[ -]?screen/gi, "side by side view") }, 1);
           plan = data.plan;
           cannot = data.cannot;
         } catch (e: any) {
